@@ -13,7 +13,7 @@ mod search;
 #[derive(Parser, Debug)]
 #[command(
     name = "rusty-page-indexer",
-    author = "Antigravity",
+    author = "Algimantas Krasuaskas",
     version = "0.1.0",
     about = "📑 A high-performance, reasoning-based RAG indexer in Rust",
     long_about = "Rusty Page Indexer transforms PDFs and Markdown files into hierarchical semantic trees. \
