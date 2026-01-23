@@ -1,5 +1,7 @@
 # 🦀 RustyPageIndex
 
+![Rusty Page Indexer Cover](assets/cover.png)
+
 **RustyPageIndex** is a high-performance Rust implementation of the PageIndex pattern. It transforms complex documents into hierarchical "Table-of-Contents" (TOC) trees for vectorless, reasoning-based RAG.
 
 This project is inspired by and compatible with the concepts introduced by [VectifyAI/PageIndex](https://github.com/VectifyAI/PageIndex).
