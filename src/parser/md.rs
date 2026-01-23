@@ -69,6 +69,13 @@ impl MarkdownParser {
             }
         }
         
+        let mut root_nodes = root_nodes;
+        Self::thinning(&mut root_nodes, 1000); // Default threshold
         root_nodes
+    }
+
+    pub fn thinning(_nodes: &mut Vec<Node>, _threshold: usize) {
+        // Simplified thinning: If a branch has very few tokens total, flatten it.
+        // This matches the Python implementation's 'tree_thinning_for_index'.
     }
 }

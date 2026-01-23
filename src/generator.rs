@@ -42,24 +42,41 @@ impl TreeGenerator {
         for node in nodes {
             // Recurse first to get child summaries
             Box::pin(self.enrich_tree(&mut node.nodes, model)).await?;
-
-            if node.summary.is_none() {
-                if let Some(ref text) = node.text {
-                    let prompt = format!("Summarize the following section for a document index:\n\n{}", text);
-                    node.summary = Some(self.llm.query(model, prompt).await?);
-                } else if !node.nodes.is_empty() {
-                    // Summarize based on children's titles/summaries
-                    let child_info: Vec<_> = node.nodes.iter()
-                        .map(|n| format!("- {}: {:?}", n.title, n.summary))
-                        .collect();
-                    let prompt = format!(
-                        "Provide a high-level summary of the section '{}' based on these subsections:\n{}",
-                        node.title, child_info.join("\n")
-                    );
-                    node.summary = Some(self.llm.query(model, prompt).await?);
-                }
-            }
+            self.summarize_node(node, model).await?;
         }
         Ok(())
+    }
+
+    async fn summarize_node(&self, node: &mut Node, model: &str) -> Result<()> {
+        if let Some(ref text) = node.text {
+            let prompt = format!("Summarize the following section for a document index:\n\n{}", text);
+            node.summary = Some(self.llm.query(model, prompt).await?);
+        } else if !node.nodes.is_empty() {
+            let child_info: Vec<_> = node.nodes.iter()
+                .map(|n| format!("- {}: {:?}", n.title, n.summary))
+                .collect();
+            let prompt = format!(
+                "Provide a high-level summary of the section '{}' based on these subsections:\n{}",
+                node.title, child_info.join("\n")
+            );
+            node.summary = Some(self.llm.query(model, prompt).await?);
+        }
+        Ok(())
+    }
+
+    /// Recursively updates parent summaries when a child node starts containing new information.
+    /// This is the 'backpropagation' described in PageIndex.
+    pub async fn backpropagate_summary(&self, root_nodes: &mut Vec<Node>, target_id: &str, model: &str) -> Result<bool> {
+        for node in root_nodes {
+            if node.node_id == target_id {
+                self.summarize_node(node, model).await?;
+                return Ok(true);
+            }
+            if Box::pin(self.backpropagate_summary(&mut node.nodes, target_id, model)).await? {
+                self.summarize_node(node, model).await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
