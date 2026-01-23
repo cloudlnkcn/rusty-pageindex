@@ -7,7 +7,7 @@ This skill provides procedural knowledge for AI agents to interface with the `ru
 To add this skill to your agent:
 
 ```bash
-npx skills add Algiras/rusty-pageindex/skills/rusty-page-indexer
+npx skills add https://github.com/Algiras/rusty-pageindex --skill rusty-page-indexer
 ```
 
 ## Prerequisites

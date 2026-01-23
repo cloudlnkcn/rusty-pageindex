@@ -54,7 +54,7 @@ RustyPageIndex provides a standard Vercel Skill for AI coding assistants (like C
 
 **Installation:**
 ```bash
-npx skills add Algiras/rusty-pageindex/skills/rusty-page-indexer
+npx skills add https://github.com/Algiras/rusty-pageindex --skill rusty-page-indexer
 ```
 
 This skill gives your agent the ability to:
