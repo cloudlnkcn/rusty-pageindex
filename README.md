@@ -49,6 +49,15 @@ irm https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.ps1 |
 cargo install rusty-page-indexer
 ```
 
+### 🧙 Use as an Agent Skill
+RustyPageIndex follows the standard agent-skill distribution pattern. You can add it to your AI coding assistant (like Cursor or Windsurf) using:
+
+```bash
+npx add-skill Algiras/rusty-pageindex
+```
+
+This will automatically configure your agent to use the `rusty-page-indexer` for high-performance project reasoning.
+
 **Build from Source:**
 ```bash
 git clone https://github.com/Algiras/rusty-pageindex

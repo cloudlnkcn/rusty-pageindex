@@ -2,5 +2,4 @@
 **/*.rs.bk
 .env
 results/
-test_docs/
 .rusty-page-indexer/

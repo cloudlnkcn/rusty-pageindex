@@ -1,6 +1,7 @@
 use async_openai::{config::OpenAIConfig, Client};
 use anyhow::Result;
 
+#[derive(Clone, Debug)]
 pub struct LlmClient {
     client: Client<OpenAIConfig>,
 }

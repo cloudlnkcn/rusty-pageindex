@@ -21,6 +21,9 @@ impl Default for Config {
 }
 
 pub fn get_config_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("RINDEX_CONFIG_DIR") {
+        return PathBuf::from(dir);
+    }
     dirs::home_dir()
         .map(|h| h.join(".rusty-page-indexer"))
         .unwrap_or_else(|| PathBuf::from(".rusty-page-indexer"))

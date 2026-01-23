@@ -1,14 +1,12 @@
-use clap::{Parser, Subcommand};
+use anyhow::{Context, Result};
+use clap::{Command, CommandFactory, Parser, Subcommand};
+use clap_complete::{generate, Generator, Shell};
+use colored::*;
+use dialoguer::{theme::ColorfulTheme, Password};
 use std::path::PathBuf;
-use anyhow::Result;
 
-mod tree;
-mod parser;
-mod llm;
-mod generator;
-mod config;
-mod manifest;
-mod search;
+// Import from the library crate
+use rusty_page_indexer::{config, generator, indexer, llm, manifest, tree};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -23,6 +21,10 @@ mod search;
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+
+    /// 🎨 Disable colored output
+    #[arg(long, global = true, default_value_t = false)]
+    no_color: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -31,7 +33,7 @@ enum Commands {
     Auth {
         /// OpenAI or compatible API Key
         #[arg(short = 'k', long)]
-        api_key: String,
+        api_key: Option<String>,
         /// Custom API base URL (e.g., https://api.openai.com/v1 or local endpoint)
         #[arg(short = 'b', long)]
         api_base: Option<String>,
@@ -55,6 +57,9 @@ enum Commands {
         /// Enable LLM-powered summarization for each node
         #[arg(short, long)]
         enrich: bool,
+        /// Show what would be indexed without performing LLM operations
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 🔍 Query the index (reasoning-based search)
     Query {
@@ -66,84 +71,194 @@ enum Commands {
     },
     /// ℹ️ Show current system status and config locations
     Info,
+    /// 🐚 Generate shell completions
+    Completions {
+        /// The shell to generate completions for
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let mut config = config::load_config().unwrap_or_default();
+    
+    if cli.no_color {
+        control::set_override(false);
+    }
+
+    let config = config::load_config().unwrap_or_default();
 
     match cli.command {
-        Commands::Auth { api_key, api_base, model } => {
-            config.openai_api_key = api_key;
-            config.openai_api_base = api_base;
-            config.default_model = model;
-            config::save_config(&config)?;
-            println!("✅ Authentication details saved to {:?}", config::get_config_dir());
-        }
-        Commands::Config { model } => {
-            if let Some(m) = model { config.default_model = m; }
-            config::save_config(&config)?;
-            println!("✅ Configuration updated.");
-        }
-        Commands::Info => {
-            println!("📑 RustyPageIndex System Information");
-            println!("------------------------------------");
-            println!("API Base:      {}", config.openai_api_base.as_deref().unwrap_or("https://api.openai.com/v1 (Default)"));
-            println!("Default Model: {}", config.default_model);
-            println!("Config Dir:    {:?}", config::get_config_dir());
-            println!("Auth Status:   {}", if config.openai_api_key.is_empty() { "❌ Missing Key" } else { "✅ Key Set" });
-        }
-        Commands::Index { path, force, enrich } => {
-            if config.openai_api_key.is_empty() {
-                anyhow::bail!("❌ API Key missing! Run `auth --api-key <KEY>` first.");
-            }
-            println!("🚀 Starting batch index for: {:?}", path);
-            run_index(path, force, enrich, config).await?;
-        }
-        Commands::Query { query, .. } => {
-            if config.openai_api_key.is_empty() {
-                anyhow::bail!("❌ API Key missing! Run `auth` first.");
-            }
-            
-            let config_dir = config::get_config_dir();
-            let manifest = manifest::Manifest::load(&config_dir)?;
-            let llm_client = llm::LlmClient::new(config.openai_api_key, config.openai_api_base);
-            let generator = generator::TreeGenerator::new(llm_client);
-            
-            println!("🔍 Searching for: \"{}\"...", query);
-            
-            // Optimization: Create a pseudo-tree of files to filter which indices to search
-            let mut file_nodes = Vec::new();
-            for (path, meta) in &manifest.files {
-                let mut node = tree::Node::new(path.clone(), meta.hash.clone());
-                node.summary = meta.summary.clone();
-                file_nodes.push(node);
-            }
+        Commands::Auth {
+            api_key,
+            api_base,
+            model,
+        } => handle_auth(api_key, api_base, model, config).await?,
+        Commands::Config { model } => handle_config(model, config).await?,
+        Commands::Info => handle_info(config).await?,
+        Commands::Index {
+            path,
+            force,
+            enrich,
+            dry_run,
+        } => handle_index(path, force, enrich, dry_run, config).await?,
+        Commands::Query { query, path } => handle_query(query, path, config).await?,
+        Commands::Completions { shell } => handle_completions(shell).await?,
+    }
 
-            let relevant_files = generator.search(&file_nodes, &query, &config.default_model).await?;
-            
-            if relevant_files.is_empty() {
-                println!("No relevant files found.");
-                return Ok(());
+    Ok(())
+}
+
+async fn handle_auth(
+    api_key: Option<String>,
+    api_base: Option<String>,
+    model: String,
+    mut config: config::Config,
+) -> Result<()> {
+    let final_key = if let Some(key) = api_key {
+        key
+    } else {
+        Password::with_theme(&ColorfulTheme::default())
+            .with_prompt("Enter OpenAI API Key")
+            .interact()?
+    };
+
+    config.openai_api_key = final_key;
+    config.openai_api_base = api_base;
+    config.default_model = model;
+    config::save_config(&config).context("Failed to save configuration")?;
+
+    println!(
+        "{} Authentication details saved to {:?}",
+        "✅".green(),
+        config::get_config_dir()
+    );
+    Ok(())
+}
+
+async fn handle_config(model: Option<String>, mut config: config::Config) -> Result<()> {
+    if let Some(m) = model {
+        config.default_model = m;
+    }
+    config::save_config(&config).context("Failed to update configuration")?;
+    println!("{} Configuration updated.", "✅".green());
+    Ok(())
+}
+
+async fn handle_info(config: config::Config) -> Result<()> {
+    let config_dir = config::get_config_dir();
+    let manifest = manifest::Manifest::load(&config_dir).unwrap_or_default();
+    let total_size = manifest.get_total_index_size(&config_dir).unwrap_or(0);
+
+    println!("{}", "📑 RustyPageIndex System Information".bold().blue());
+    println!("{}", "------------------------------------".blue());
+    println!("{:<15} {}", "API Base:".bold(), config.openai_api_base.as_deref().unwrap_or("https://api.openai.com/v1 (Default)"));
+    println!("{:<15} {}", "Default Model:".bold(), config.default_model.cyan());
+    println!("{:<15} {:?}", "Config Dir:".bold(), config_dir);
+    println!(
+        "{:<15} {}",
+        "Auth Status:".bold(),
+        if config.openai_api_key.is_empty() {
+            "❌ Missing Key".red()
+        } else {
+            "✅ Key Set".green()
+        }
+    );
+    println!("{:<15} {}", "Indexed Files:".bold(), manifest.files.len().to_string().yellow());
+    println!("{:<15} {}", "Index Size:".bold(), format!("{:.2} MB", total_size as f64 / 1_048_576.0).yellow());
+
+    Ok(())
+}
+
+async fn handle_index(
+    path: PathBuf,
+    force: bool,
+    enrich: bool,
+    dry_run: bool,
+    config: config::Config,
+) -> Result<()> {
+    if config.openai_api_key.is_empty() {
+        anyhow::bail!(
+            "{} API Key missing! Run {} first.",
+            "❌".red(),
+            "auth".bold().cyan()
+        );
+    }
+
+    if dry_run {
+        println!("{}", "🔍 Dry Run: Checking files...".bold().yellow());
+    } else {
+        println!("{} Starting batch index for: {}", "🚀".green(), path.display().to_string().bold());
+    }
+
+    indexer::run_index(path, force, enrich, dry_run, config).await?;
+    Ok(())
+}
+
+async fn handle_query(query: String, path: Option<PathBuf>, config: config::Config) -> Result<()> {
+    if config.openai_api_key.is_empty() {
+        anyhow::bail!("{} API Key missing! Run `auth` first.", "❌".red());
+    }
+
+    let config_dir = config::get_config_dir();
+    let manifest = manifest::Manifest::load(&config_dir)?;
+    let llm_client = llm::LlmClient::new(config.openai_api_key, config.openai_api_base);
+    let generator = generator::TreeGenerator::new(llm_client);
+
+    println!("{} Searching for: \"{}\"...", "🔍".blue(), query.bold().cyan());
+
+    // Optimization: Create a pseudo-tree of files to filter which indices to search
+    let mut file_nodes = Vec::new();
+    for (file_path, meta) in &manifest.files {
+        // If path filter is provided, skip files not in that path
+        if let Some(ref p) = path {
+            if !file_path.contains(&p.to_string_lossy().to_string()) {
+                continue;
             }
+        }
+        
+        let mut node = tree::Node::new(file_path.clone(), meta.hash.clone());
+        node.summary = meta.summary.clone();
+        file_nodes.push(node);
+    }
 
-            println!("📂 Relevant files: {}", relevant_files.len());
+    let relevant_files = generator
+        .search(&file_nodes, &query, &config.default_model)
+        .await?;
 
-            for file_node in relevant_files {
-                let index_path = config_dir.join("indices").join(format!("{}.json", file_node.node_id));
-                if !index_path.exists() { continue; }
+    if relevant_files.is_empty() {
+        println!("{}", "No relevant files found.".yellow());
+        return Ok(());
+    }
 
-                let content = std::fs::read_to_string(index_path)?;
-                let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
-                
-                let matches = generator.search(&tree, &query, &config.default_model).await?;
-                for m in matches {
-                    println!("\n📍 Found in [{}]: {}", file_node.title, m.title);
-                    if let Some(txt) = m.text {
-                        println!("---\n{}\n---", txt);
-                    }
-                }
+    println!("{} Relevant files found: {}", "📂".green(), relevant_files.len().to_string().bold());
+
+    for file_node in relevant_files {
+        let index_path = config_dir
+            .join("indices")
+            .join(format!("{}.json", file_node.node_id));
+        if !index_path.exists() {
+            continue;
+        }
+
+        let content = std::fs::read_to_string(index_path)?;
+        let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
+
+        let matches = generator
+            .search(&tree, &query, &config.default_model)
+            .await?;
+        for m in matches {
+            println!(
+                "\n{} Found in [{}]: {}",
+                "📍".magenta(),
+                file_node.title.bold().cyan(),
+                m.title.bold()
+            );
+            if let Some(txt) = m.text {
+                println!("{}", "---".dimmed());
+                println!("{}", txt);
+                println!("{}", "---".dimmed());
             }
         }
     }
@@ -151,73 +266,13 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn run_index(path: PathBuf, force: bool, enrich: bool, config: config::Config) -> Result<()> {
-    use walkdir::WalkDir;
-    use indicatif::{ProgressBar, ProgressStyle};
-    
-    let config_dir = config::get_config_dir();
-    let mut manifest = manifest::Manifest::load(&config_dir)?;
-    let llm_client = llm::LlmClient::new(config.openai_api_key, config.openai_api_base);
-    let generator = generator::TreeGenerator::new(llm_client);
-
-    let entries: Vec<_> = WalkDir::new(&path)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            let ext = e.path().extension().and_then(|s| s.to_str()).unwrap_or("");
-            ext == "pdf" || ext == "md"
-        })
-        .collect();
-
-    let pb = ProgressBar::new(entries.len() as u64);
-    pb.set_style(ProgressStyle::default_bar()
-        .template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} ({eta}) {msg}")?
-        .progress_chars("#>-"));
-
-    for entry in entries {
-        let file_path = entry.path();
-        let relative_path = file_path.to_string_lossy().to_string();
-        let current_hash = manifest::Manifest::compute_hash(file_path)?;
-
-        if !force {
-            if let Some(meta) = manifest.files.get(&relative_path) {
-                if meta.hash == current_hash {
-                    pb.set_message(format!("Skipping {}", file_path.file_name().unwrap_or_default().to_string_lossy()));
-                    pb.inc(1);
-                    continue;
-                }
-            }
-        }
-
-        pb.set_message(format!("Indexing {}", file_path.file_name().unwrap_or_default().to_string_lossy()));
-        
-        // Generate tree
-        let mut tree = generator.generate_from_file(file_path).await?;
-        
-        if enrich {
-            pb.set_message(format!("Summarizing {}", file_path.file_name().unwrap_or_default().to_string_lossy()));
-            generator.enrich_tree(&mut tree, &config.default_model).await?;
-        }
-        
-        // Save individual tree index
-        let index_dir = config_dir.join("indices");
-        std::fs::create_dir_all(&index_dir)?;
-        let index_name = format!("{}.json", current_hash);
-        let index_path = index_dir.join(index_name);
-        let json = serde_json::to_string_pretty(&tree)?;
-        std::fs::write(index_path, json)?;
-
-        // Update manifest with hash and the root's summary if enriched
-        let root_summary = tree.get(0).and_then(|n| n.summary.clone());
-        manifest.files.insert(relative_path, manifest::FileMetadata {
-            hash: current_hash,
-            summary: root_summary,
-        });
-        pb.inc(1);
-    }
-
-    manifest.save(&config_dir)?;
-    pb.finish_with_message("Indexing complete!");
-    
+async fn handle_completions(shell: Shell) -> Result<()> {
+    let mut cmd = Cli::command();
+    let name = cmd.get_name().to_string();
+    print_completions(shell, &mut cmd, name);
     Ok(())
+}
+
+fn print_completions<G: Generator>(generator: G, cmd: &mut Command, name: String) {
+    generate(generator, cmd, name, &mut std::io::stdout());
 }
