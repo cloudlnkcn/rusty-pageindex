@@ -39,6 +39,11 @@ Inspired by **Recursive Abstractive Tree Insertion (RATI)** and **MCTS**, RustyP
 curl -fsSL https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.sh | bash
 ```
 
+**One-liner Install (Windows PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.ps1 | iex
+```
+
 **Via Cargo:**
 ```bash
 cargo install rusty-page-indexer

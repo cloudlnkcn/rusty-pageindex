@@ -21,6 +21,9 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact_name: rusty-pageindex-macos-arm
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: rusty-pageindex-windows
 
     steps:
       - name: Checkout code
@@ -35,6 +38,7 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Rename binary
+        shell: bash
         run: |
           mkdir -p dist
           if [ "${{ runner.os }}" = "Windows" ]; then
