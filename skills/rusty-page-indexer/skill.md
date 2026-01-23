@@ -13,12 +13,10 @@ This skill allows agents to index and semantically query local documentation usi
 ## Capabilities
 
 ### 1. Install Tool
-Install the `rusty-page-indexer` binary if not present.
+Install the `rusty-page-indexer` binary if not present (Linux/macOS).
 
 ```bash
-cargo install rusty-page-indexer
-# Or from source:
-# cargo install --git https://github.com/Algiras/rusty-pageindex
+curl -fsSL https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.sh | bash
 ```
 
 ### 2. Configure Authentication

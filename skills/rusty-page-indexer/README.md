@@ -15,7 +15,7 @@ npx skills add https://github.com/Algiras/rusty-pageindex --skill rusty-page-ind
 The skill requires the `rusty-page-indexer` binary to be available. The agent can install it using the skill's capabilities, but you can also pre-install it:
 
 ```bash
-cargo install rusty-page-indexer
+curl -fsSL https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.sh | bash
 ```
 
 ## Usage Patterns
