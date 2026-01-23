@@ -3,7 +3,7 @@
 # RustyPageIndex Installer
 set -e
 
-REPO="your-username/rusty-pageindex"
+REPO="Algiras/rusty-pageindex"
 INSTALL_DIR="/usr/local/bin"
 BINARY_NAME="rusty-page-indexer"
 

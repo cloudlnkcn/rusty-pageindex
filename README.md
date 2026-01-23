@@ -36,12 +36,12 @@ Inspired by **Recursive Abstractive Tree Insertion (RATI)** and **MCTS**, RustyP
 
 **One-liner Install (Unix/macOS):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/your-username/rusty-pageindex/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.sh | bash
 ```
 
 **Build from Source:**
 ```bash
-git clone https://github.com/your-username/rusty-pageindex
+git clone https://github.com/Algiras/rusty-pageindex
 cd rusty-pageindex
 cargo build --release
 ```

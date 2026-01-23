@@ -1,7 +1,13 @@
 [package]
 name = "rusty-page-indexer"
 version = "0.1.0"
+authors = ["Algimantas Krasuaskas"]
 edition = "2024"
+description = "A high-performance, reasoning-based RAG indexer in Rust following the PageIndex pattern."
+license = "MIT"
+repository = "https://github.com/Algiras/rusty-pageindex"
+keywords = ["rag", "index", "pdf", "markdown", "llm"]
+categories = ["command-line-utilities", "parsing"]
 
 [dependencies]
 anyhow = "1.0.100"
