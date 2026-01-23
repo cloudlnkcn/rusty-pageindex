@@ -32,7 +32,12 @@ echo "🚀 Downloading $BINARY_NAME for $OS ($ARCH)..."
 # Note: This uses the GitHub API to find the latest release
 URL="https://github.com/$REPO/releases/latest/download/$TARGET"
 
-curl -L -o "$BINARY_NAME" "$URL"
+if ! curl -fsSL -o "$BINARY_NAME" "$URL"; then
+  echo "❌ Error: Could not download binary. The release might not be ready yet."
+  echo "Check: https://github.com/$REPO/releases"
+  exit 1
+fi
+
 chmod +x "$BINARY_NAME"
 
 echo "📦 Installing to $INSTALL_DIR..."
