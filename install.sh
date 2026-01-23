@@ -7,47 +7,8 @@ set -e
 
 REPO="Algiras/rusty-pageindex"
 BINARY_NAME="rusty-page-indexer"
-INSTALL_DIR="/usr/local/bin"
-
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
-
-echo -e "${BLUE}📑 RustyPageIndex Installer${NC}"
-
-# Check for Cargo (as a potential fallback)
-HAS_CARGO=false
-if command -v cargo >/dev/null 2>&1; then
-    HAS_CARGO=true
-fi
-
-# Detect OS and Architecture
-OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-ARCH=$(uname -m)
-
-case "$OS" in
-  linux)
-    TARGET="rusty-pageindex-linux"
-    ;;
-  darwin)
-    if [ "$ARCH" = "arm64" ]; then
-      TARGET="rusty-pageindex-macos-arm"
-    else
-      TARGET="rusty-pageindex-macos-intel"
-    fi
-    ;;
-  *)
-    echo -e "${RED}❌ Error: Unsupported OS: $OS${NC}"
-    if [ "$HAS_CARGO" = true ]; then
-        echo -e "Try installing via cargo: ${GREEN}cargo install rusty-page-indexer${NC}"
-    else
-        echo "Please install Rust to build from source: https://rustup.rs/"
-    fi
-    exit 1
-    ;;
-esac
+INSTALL_DIR="$HOME/.local/bin"
+mkdir -p "$INSTALL_DIR"
 
 echo -e "🚀 Detected $OS ($ARCH). Attempting to download pre-built binary..."
 
@@ -58,12 +19,14 @@ if curl -sSfL -o "$BINARY_NAME" "$URL"; then
     echo -e "${GREEN}✅ Download successful.${NC}"
     chmod +x "$BINARY_NAME"
     
-    echo -e "📦 Installing to $INSTALL_DIR (may require sudo)..."
-    if [ -w "$INSTALL_DIR" ]; then
-        mv "$BINARY_NAME" "$INSTALL_DIR/"
-    else
-        sudo mv "$BINARY_NAME" "$INSTALL_DIR/"
-    fi
+    echo -e "📦 Installing to $INSTALL_DIR..."
+    mv "$BINARY_NAME" "$INSTALL_DIR/"
+    
+    # Check if INSTALL_DIR is in PATH
+    case ":$PATH:" in
+        *":$INSTALL_DIR:"*) ;;
+        *) echo -e "${RED}⚠️  Warning: $INSTALL_DIR is not in your PATH.${NC}\nAdd it to your shell config: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+    esac
     
     echo -e "${GREEN}🎉 Success!${NC} Try running: ${BLUE}$BINARY_NAME --help${NC}"
 else
