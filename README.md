@@ -50,13 +50,17 @@ cargo install rusty-page-indexer
 ```
 
 ### 🧙 Use as an Agent Skill
-RustyPageIndex follows the standard agent-skill distribution pattern. You can add it to your AI coding assistant (like Cursor or Windsurf) using:
+RustyPageIndex provides a standard Vercel Skill for AI coding assistants (like Cursor, Windsurf, or Claude Code).
 
+**Installation:**
 ```bash
-npx add-skill Algiras/rusty-pageindex
+npx skills add Algiras/rusty-pageindex/skills/rusty-page-indexer
 ```
 
-This will automatically configure your agent to use the `rusty-page-indexer` for high-performance project reasoning.
+This skill gives your agent the ability to:
+- **Install & Configure** the indexer automatically.
+- **Index** your local codebase with LLM-enriched summaries.
+- **Reason** over your project structure using semantic search.
 
 **Build from Source:**
 ```bash
