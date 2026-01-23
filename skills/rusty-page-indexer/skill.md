@@ -1,7 +1,7 @@
 ---
 name: rusty-page-indexer
 description: Semantic indexing and retrieval of local PDF and Markdown files.
-version: 0.1.0
+version: 0.2.0
 author: Algiras
 license: MIT
 ---
@@ -12,34 +12,41 @@ This skill allows agents to index and semantically query local documentation usi
 
 ## Capabilities
 
-### Index Documents
+### 1. Install Tool
+Install the `rusty-page-indexer` binary if not present.
+
+```bash
+cargo install rusty-page-indexer
+# Or from source:
+# cargo install --git https://github.com/Algiras/rusty-pageindex
+```
+
+### 2. Configure Authentication
+Set the API key required for LLM operations.
+
+```bash
+rusty-page-indexer auth --api-key <YOUR_OPENAI_API_KEY> [--api-base <OPTIONAL_URL>]
+```
+
+### 3. Index Documents
 Recursively index a directory of documents (`.md`, `.pdf`).
 
 ```bash
 rusty-page-indexer index <path> [--enrich] [--force]
 ```
+- NO enrichment (Fast): `rusty-page-indexer index .`
+- WITH enrichment (Deep): `rusty-page-indexer index . --enrich` (Generates summaries)
 
-- `path`: The directory or file to index.
-- `--enrich`: (Optional) Use LLM to generate summaries for better retrieval.
-- `--force`: (Optional) Force re-indexing even if files haven't changed.
-
-### Query Index
+### 4. Query Index
 Perform a semantic, reasoning-based search over the indexed documents.
 
 ```bash
-rusty-page-indexer query "<query>" [--path <limit_path>]
+rusty-page-indexer query "<natural language query>" [--path <limit_path>]
 ```
 
-- `query`: The natural language question or search term.
-- `--path`: (Optional) Limit search to a specific subdirectory.
-
-### System Info
-Check the status of the index and configuration.
+### 5. Check Status
+Verify installation and configuration.
 
 ```bash
 rusty-page-indexer info
 ```
-
-## System Requirements
-- `rusty-page-indexer` binary must be installed and available in PATH.
-- OpenAI API Key configured via `rusty-page-indexer auth`.
