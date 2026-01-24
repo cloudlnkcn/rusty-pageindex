@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-01-24
+
+### Changed
+- **CLI Brand Refresh**: Renamed CLI to **RustyPageIndex** with updated brand icons (🦀).
+- **Metadata Sync**: Fixed version reporting mismatch (CLI now correctly shows 0.5.0).
+- **Project Info**: Enhanced `--help` output with historical context and credits.
+
+### Fixed
+- **Indexing Stability**: Resolved `missing field children` error during tree enrichment by adding field aliases and robust defaults.
+- **Path Normalization**: Improved cross-platform compatibility for indexing paths on Windows and macOS.
+
 ## [0.4.0] - 2025-01-24
 
 ### Added
@@ -55,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell completions
 - Cross-platform install scripts
 
+[0.5.0]: https://github.com/Algiras/rusty-pageindex/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Algiras/rusty-pageindex/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Algiras/rusty-pageindex/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Algiras/rusty-pageindex/releases/tag/v0.2.0
