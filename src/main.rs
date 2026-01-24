@@ -212,7 +212,8 @@ async fn handle_index(
     dry_run: bool,
     config: config::Config,
 ) -> Result<()> {
-    if config.openai_api_key.is_empty() {
+    // Only require API key if enriching (needs LLM calls)
+    if enrich && config.openai_api_key.is_empty() {
         anyhow::bail!(
             "{} API Key missing! Run {} first.",
             "❌".red(),
