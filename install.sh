@@ -10,6 +10,46 @@ BINARY_NAME="rusty-page-indexer"
 INSTALL_DIR="$HOME/.local/bin"
 mkdir -p "$INSTALL_DIR"
 
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+echo -e "${BLUE}📑 RustyPageIndex Installer${NC}"
+
+# Check for Cargo (as a potential fallback)
+HAS_CARGO=false
+if command -v cargo >/dev/null 2>&1; then
+    HAS_CARGO=true
+fi
+
+# Detect OS and Architecture
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m)
+
+case "$OS" in
+  linux)
+    TARGET="rusty-pageindex-linux"
+    ;;
+  darwin)
+    if [ "$ARCH" = "arm64" ]; then
+      TARGET="rusty-pageindex-macos-arm"
+    else
+      TARGET="rusty-pageindex-macos-intel"
+    fi
+    ;;
+  *)
+    echo -e "${RED}❌ Error: Unsupported OS: $OS${NC}"
+    if [ "$HAS_CARGO" = true ]; then
+        echo -e "Try installing via cargo: ${GREEN}cargo install rusty-page-indexer${NC}"
+    else
+        echo "Please install Rust to build from source: https://rustup.rs/"
+    fi
+    exit 1
+    ;;
+esac
+
 echo -e "🚀 Detected $OS ($ARCH). Attempting to download pre-built binary..."
 
 # Download binary from GitHub Releases
