@@ -65,9 +65,19 @@ enum Commands {
     Query {
         /// The search query
         query: String,
-        /// Optional: Limit search to a specific path
+        /// Optional: Limit search to a specific indexed repo/folder
         #[arg(short, long)]
         path: Option<PathBuf>,
+    },
+    /// 📋 List all indexed repositories/folders
+    List,
+    /// 🗑️ Remove an indexed repository/folder
+    Clean {
+        /// Path or name of the index to remove (use 'list' to see options)
+        target: Option<String>,
+        /// Remove all indices
+        #[arg(long)]
+        all: bool,
     },
     /// ℹ️ Show current system status and config locations
     Info,
@@ -104,6 +114,8 @@ async fn main() -> Result<()> {
             dry_run,
         } => handle_index(path, force, enrich, dry_run, config).await?,
         Commands::Query { query, path } => handle_query(query, path, config).await?,
+        Commands::List => handle_list().await?,
+        Commands::Clean { target, all } => handle_clean(target, all).await?,
         Commands::Completions { shell } => handle_completions(shell).await?,
     }
 
@@ -208,45 +220,108 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
 
     println!("{} Searching for: \"{}\"...", "🔍".blue(), query.bold().cyan());
 
-    // Load the unified tree from merkle_root
-    let merkle_root = manifest.merkle_root.as_ref()
-        .ok_or_else(|| anyhow::anyhow!("No index found. Run `index` first."))?;
-
-    let index_path = config_dir
-        .join("indices")
-        .join(format!("{}.json", merkle_root.hash));
-
-    if !index_path.exists() {
-        anyhow::bail!("Index file not found: {}. Run `index` to rebuild.", index_path.display());
-    }
-
-    let content = std::fs::read_to_string(&index_path)?;
-    let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
-
-    // If path filter provided, find the subtree at that path
-    let search_tree = if let Some(ref p) = path {
+    // Determine which indices to search
+    let indices_to_search: Vec<(&String, &manifest::IndexEntry)> = if let Some(ref p) = path {
         let path_str = p.to_string_lossy().to_string();
-        find_subtree(&tree, &path_str).unwrap_or_else(|| tree.clone())
+        // Find matching index by path or name
+        manifest.indices.iter()
+            .filter(|(abs_path, entry)| {
+                abs_path.ends_with(&path_str) ||
+                entry.name == path_str ||
+                abs_path.contains(&path_str)
+            })
+            .collect()
     } else {
-        tree
+        // Search all indices
+        manifest.indices.iter().collect()
     };
 
-    // Search through the unified tree
-    let matches = generator
-        .search(&search_tree, &query, &config.default_model)
-        .await?;
+    if indices_to_search.is_empty() {
+        // Fallback to legacy merkle_root for backward compatibility
+        if let Some(ref merkle_root) = manifest.merkle_root {
+            let index_path = config_dir.join("indices").join(format!("{}.json", merkle_root.hash));
+            if index_path.exists() {
+                return search_single_index(&generator, &index_path, &query, &config.default_model, "legacy").await;
+            }
+        }
+        anyhow::bail!("No indices found. Run `index <path>` first.");
+    }
+
+    let mut total_matches = 0;
+    for (_abs_path, entry) in indices_to_search {
+        let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+        if !index_path.exists() {
+            eprintln!("{} Index file missing for {}, skipping...", "⚠".yellow(), entry.name);
+            continue;
+        }
+
+        println!("\n{} Searching in {}...", "📁".blue(), entry.name.bold());
+
+        let content = std::fs::read_to_string(&index_path)?;
+        let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
+
+        let matches = generator
+            .search(&tree, &query, &config.default_model)
+            .await?;
+
+        if matches.is_empty() {
+            println!("  {}", "No matches in this index.".dimmed());
+            continue;
+        }
+
+        total_matches += matches.len();
+        println!("  {} Found {} matches", "📂".green(), matches.len().to_string().bold());
+
+        for m in matches {
+            let file_path = m.path.as_deref().unwrap_or(&m.title);
+            println!(
+                "\n  {} [{}]: {}",
+                "📍".magenta(),
+                file_path.bold().cyan(),
+                m.title.bold()
+            );
+            if let Some(txt) = m.text {
+                println!("  {}", "---".dimmed());
+                for line in txt.lines() {
+                    println!("  {}", line);
+                }
+                println!("  {}", "---".dimmed());
+            }
+        }
+    }
+
+    if total_matches == 0 {
+        println!("\n{}", "No relevant content found across all indices.".yellow());
+    } else {
+        println!("\n{} Total matches: {}", "✨".green(), total_matches.to_string().bold());
+    }
+
+    Ok(())
+}
+
+async fn search_single_index(
+    generator: &generator::TreeGenerator,
+    index_path: &std::path::Path,
+    query: &str,
+    model: &str,
+    name: &str,
+) -> Result<()> {
+    let content = std::fs::read_to_string(index_path)?;
+    let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
+
+    let matches = generator.search(&tree, query, model).await?;
 
     if matches.is_empty() {
         println!("{}", "No relevant content found.".yellow());
         return Ok(());
     }
 
-    println!("{} Relevant files found: {}", "📂".green(), matches.len().to_string().bold());
+    println!("{} Found {} matches in {}", "📂".green(), matches.len().to_string().bold(), name);
 
     for m in matches {
         let file_path = m.path.as_deref().unwrap_or(&m.title);
         println!(
-            "\n{} Found in [{}]: {}",
+            "\n{} [{}]: {}",
             "📍".magenta(),
             file_path.bold().cyan(),
             m.title.bold()
@@ -261,7 +336,107 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
     Ok(())
 }
 
+async fn handle_list() -> Result<()> {
+    let config_dir = config::get_config_dir();
+    let manifest = manifest::Manifest::load(&config_dir)?;
+
+    if manifest.indices.is_empty() {
+        println!("{}", "No indices found. Run `index <path>` to create one.".yellow());
+        return Ok(());
+    }
+
+    println!("{}", "📋 Indexed Repositories".bold().blue());
+    println!("{}", "─".repeat(60).dimmed());
+
+    for (abs_path, entry) in &manifest.indices {
+        let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+        let size = std::fs::metadata(&index_path)
+            .map(|m| format!("{:.1} KB", m.len() as f64 / 1024.0))
+            .unwrap_or_else(|_| "missing".red().to_string());
+
+        println!(
+            "  {} {} {}",
+            "📁".green(),
+            entry.name.bold(),
+            format!("({})", size).dimmed()
+        );
+        println!("     {}", abs_path.dimmed());
+        if let Some(ref ts) = entry.indexed_at {
+            println!("     Indexed: {}", ts.dimmed());
+        }
+    }
+
+    println!("{}", "─".repeat(60).dimmed());
+    println!("Total: {} indices", manifest.indices.len().to_string().bold());
+
+    Ok(())
+}
+
+async fn handle_clean(target: Option<String>, all: bool) -> Result<()> {
+    let config_dir = config::get_config_dir();
+    let mut manifest = manifest::Manifest::load(&config_dir)?;
+
+    if all {
+        // Remove all indices
+        let count = manifest.indices.len();
+        for (_, entry) in &manifest.indices {
+            let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+            if index_path.exists() {
+                std::fs::remove_file(&index_path)?;
+            }
+        }
+        manifest.indices.clear();
+        manifest.files.clear();
+        manifest.merkle_root = None;
+        manifest.save(&config_dir)?;
+
+        println!("{} Removed {} indices.", "🗑️".green(), count);
+        return Ok(());
+    }
+
+    let target = target.ok_or_else(|| anyhow::anyhow!(
+        "Please specify a target to remove. Use `list` to see indices or `--all` to remove everything."
+    ))?;
+
+    // Find matching index
+    let matching: Vec<String> = manifest.indices.keys()
+        .filter(|k| k.ends_with(&target) || k.contains(&target) || manifest.indices.get(*k).map(|e| e.name == target).unwrap_or(false))
+        .cloned()
+        .collect();
+
+    if matching.is_empty() {
+        anyhow::bail!("No index found matching '{}'. Use `list` to see available indices.", target);
+    }
+
+    if matching.len() > 1 {
+        println!("{} Multiple matches found:", "⚠".yellow());
+        for m in &matching {
+            println!("  - {}", m);
+        }
+        anyhow::bail!("Please be more specific.");
+    }
+
+    let key = &matching[0];
+    if let Some(entry) = manifest.indices.remove(key) {
+        // Remove index file
+        let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+        if index_path.exists() {
+            std::fs::remove_file(&index_path)?;
+        }
+
+        // Remove associated files from manifest
+        let prefix = format!("{}:", key);
+        manifest.files.retain(|k, _| !k.starts_with(&prefix));
+
+        manifest.save(&config_dir)?;
+        println!("{} Removed index: {} ({})", "🗑️".green(), entry.name.bold(), key);
+    }
+
+    Ok(())
+}
+
 /// Find a subtree at the given path within the unified tree
+#[allow(dead_code)]
 fn find_subtree(nodes: &[tree::Node], path: &str) -> Option<Vec<tree::Node>> {
     for node in nodes {
         // Check if this node matches the path prefix

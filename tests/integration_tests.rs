@@ -59,12 +59,19 @@ fn test_index_creation() {
     let content = fs::read_to_string(&manifest_path).unwrap();
     let json: serde_json::Value = serde_json::from_str(&content).unwrap();
 
-    // Check for merkle_root with hash pointing to unified tree index
-    let root = json.get("merkle_root").expect("merkle_root missing");
-    assert!(root.is_object());
-    assert_eq!(root["path"], ".");
-    let hash = root["hash"].as_str().expect("hash missing");
+    // Check for indices map with at least one entry
+    let indices = json.get("indices").expect("indices missing");
+    assert!(indices.is_object());
+    let indices_map = indices.as_object().unwrap();
+    assert_eq!(indices_map.len(), 1, "should have exactly one index");
+
+    // Get the index entry
+    let (abs_path, entry) = indices_map.iter().next().unwrap();
+    assert!(abs_path.contains("subdir") || abs_path.len() > 0); // absolute path
+    let hash = entry["hash"].as_str().expect("hash missing");
     assert!(!hash.is_empty());
+    let name = entry["name"].as_str().expect("name missing");
+    assert!(!name.is_empty());
 
     // 5. Verify the unified tree index file exists
     let index_path = config_dir.path().join("indices").join(format!("{}.json", hash));

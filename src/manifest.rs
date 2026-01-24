@@ -14,13 +14,48 @@ pub struct FileMetadata {
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct Manifest {
     pub files: HashMap<String, FileMetadata>, // path -> metadata
-    pub merkle_root: Option<MerkleNode>, // Root of the project Merkle Tree
+    #[serde(default)]
+    pub indices: HashMap<String, IndexEntry>, // absolute path -> index info
+    // Legacy field for backward compatibility
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merkle_root: Option<MerkleNode>,
+}
+
+/// Entry for an indexed folder/repo
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct IndexEntry {
+    pub hash: String,        // Hash pointing to tree index file
+    pub name: String,        // Display name (folder name)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexed_at: Option<String>, // ISO timestamp
+}
+
+impl IndexEntry {
+    pub fn new(hash: String, name: String) -> Self {
+        Self {
+            hash,
+            name,
+            indexed_at: Some(chrono_lite_now()),
+        }
+    }
+}
+
+/// Simple ISO timestamp without chrono dependency
+fn chrono_lite_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = duration.as_secs();
+    // Simple ISO-ish format: just unix timestamp for now
+    format!("{}", secs)
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MerkleNode {
     pub path: String, // Relative path
     pub hash: String, // Hash of content + children hashes
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<MerkleNode>,
 }
 

@@ -123,7 +123,7 @@ pub async fn run_index(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string());
 
-    let mut root = tree::Node::new_folder(root_name, ".".to_string(), "0000".to_string());
+    let mut root = tree::Node::new_folder(root_name.clone(), ".".to_string(), "0000".to_string());
     let mut node_counter = 1u32;
 
     // Build folder structure and insert parsed files
@@ -162,9 +162,16 @@ pub async fn run_index(
     // Phase 5: Update manifest
     let files_indexed = parsed_files.len();
     let mut final_manifest = manifest;
+
+    // Get absolute path for index key
+    let abs_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let abs_path_str = abs_path.to_string_lossy().to_string();
+
     for parsed in parsed_files {
+        // Store files with absolute path prefix for uniqueness across repos
+        let full_path = format!("{}:{}", abs_path_str, parsed.relative_path);
         final_manifest.files.insert(
-            parsed.relative_path,
+            full_path,
             manifest::FileMetadata {
                 hash: parsed.hash,
                 summary: None, // Summary is now in the tree
@@ -172,12 +179,15 @@ pub async fn run_index(
         );
     }
 
-    // Store the root tree reference
-    final_manifest.merkle_root = Some(manifest::MerkleNode::new(".".to_string(), root_hash));
+    // Store index entry keyed by absolute path
+    final_manifest.indices.insert(
+        abs_path_str.clone(),
+        manifest::IndexEntry::new(root_hash, root_name.clone()),
+    );
     final_manifest.save(&config_dir)?;
 
     println!("{}", "✨ Indexing complete!".bold().green());
-    println!("   {} files indexed", files_indexed);
+    println!("   {} files indexed in {}", files_indexed, root_name.bold());
     println!("   Tree saved to: {}", index_path.display());
 
     Ok(())
