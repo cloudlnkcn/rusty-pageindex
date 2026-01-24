@@ -30,8 +30,12 @@ struct Cli {
     no_color: bool,
 
     /// 🐛 Enable debug logging and record to file
-    #[arg(long, global = true, default_value_t = false)]
+    #[arg(short, long, global = true, default_value_t = false)]
     debug: bool,
+
+    /// 📢 Enable verbose output
+    #[arg(short, long, global = true, default_value_t = false)]
+    verbose: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -97,6 +101,12 @@ enum Commands {
         #[arg(value_enum)]
         shell: Shell,
     },
+    /// 🏷️ Show detailed version information
+    Version {
+        /// Show extra build metadata
+        #[arg(short, long)]
+        verbose: bool,
+    },
 }
 
 #[tokio::main]
@@ -114,7 +124,7 @@ async fn main() -> Result<()> {
     // Internal persistent log
     let log_file = std::fs::File::create(config_dir.join("debug.log"))?;
     
-    let level = if cli.debug { tracing::Level::DEBUG } else { tracing::Level::INFO };
+    let level = if cli.debug || cli.verbose { tracing::Level::DEBUG } else { tracing::Level::INFO };
     
     let registry = tracing_subscriber::registry()
         .with(EnvFilter::from_default_env().add_directive(level.into()))
@@ -128,6 +138,10 @@ async fn main() -> Result<()> {
         tracing::info!("Debug mode enabled. Recording report to: rusty-page-indexer-report.log");
     } else {
         registry.init();
+    }
+
+    if cli.verbose && !cli.debug {
+        tracing::info!("Verbose mode enabled.");
     }
 
     let config = config::load_config().unwrap_or_default();
@@ -150,6 +164,7 @@ async fn main() -> Result<()> {
         Commands::List => handle_list().await?,
         Commands::Clean { target, all } => handle_clean(target, all).await?,
         Commands::Completions { shell } => handle_completions(shell).await?,
+        Commands::Version { verbose } => handle_version(verbose).await?,
     }
 
     Ok(())
@@ -620,4 +635,18 @@ async fn handle_completions(shell: Shell) -> Result<()> {
 
 fn print_completions<G: Generator>(generator: G, cmd: &mut Command, name: String) {
     generate(generator, cmd, name, &mut std::io::stdout());
+}
+
+async fn handle_version(verbose: bool) -> Result<()> {
+    println!("{} {}", "🏷️".green(), "RustyPageIndex".bold());
+    println!("Version:  {}", env!("CARGO_PKG_VERSION").cyan());
+    
+    if verbose {
+        println!("Author:   {}", "Algimantas Krasuaskas");
+        println!("License:  {}", "MIT");
+        println!("GitHub:   {}", "https://github.com/Algiras/rusty-pageindex".blue());
+        println!("About:    {}", "A high-performance, reasoning-based RAG indexer Ported to Rust from VectifyAI/PageIndex.");
+    }
+    
+    Ok(())
 }
