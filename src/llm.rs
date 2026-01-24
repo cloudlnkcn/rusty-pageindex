@@ -140,18 +140,18 @@ impl LlmClient {
             || error_str.contains("connection error")
             || error_str.contains("ECONNREFUSED")
         {
-            if let Some(ref url) = self.base_url {
-                if url.contains("localhost") || url.contains("127.0.0.1") {
-                    return anyhow!(
-                        "🔌 Cannot connect to local LLM\n\n\
-                         Failed to connect to {}.\n\n\
-                         Is Ollama running? Start it with:\n\
-                         • ollama serve\n\n\
-                         Then verify it's working:\n\
-                         • curl http://localhost:11434/api/tags",
-                        url
-                    );
-                }
+            if let Some(ref url) = self.base_url
+                && (url.contains("localhost") || url.contains("127.0.0.1"))
+            {
+                return anyhow!(
+                    "🔌 Cannot connect to local LLM\n\n\
+                     Failed to connect to {}.\n\n\
+                     Is Ollama running? Start it with:\n\
+                     • ollama serve\n\n\
+                     Then verify it's working:\n\
+                     • curl http://localhost:11434/api/tags",
+                    url
+                );
             }
             return anyhow!(
                 "🔌 Connection failed\n\n\

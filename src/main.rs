@@ -281,14 +281,8 @@ async fn handle_query(
                 .join("indices")
                 .join(format!("{}.json", merkle_root.hash));
             if index_path.exists() {
-                return search_single_index(
-                    &generator,
-                    &index_path,
-                    &query,
-                    &model,
-                    "legacy",
-                )
-                .await;
+                return search_single_index(&generator, &index_path, &query, &model, "legacy")
+                    .await;
             }
         }
         anyhow::bail!("No indices found. Run `index <path>` first.");
