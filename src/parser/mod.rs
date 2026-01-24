@@ -1,2 +1,2 @@
-pub mod pdf;
 pub mod md;
+pub mod pdf;

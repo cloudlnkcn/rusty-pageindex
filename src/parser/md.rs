@@ -16,7 +16,7 @@ impl MarkdownParser {
                     let level_val = level as usize;
                     current_id_counter += 1;
                     let node = Node::new(String::new(), format!("{:04}", current_id_counter));
-                    
+
                     // Pop nodes that are at the same or deeper level
                     while let Some((last_level, _)) = stack.last() {
                         if *last_level >= level_val {
@@ -59,7 +59,7 @@ impl MarkdownParser {
                 _ => {}
             }
         }
-        
+
         // Flush remaining stack
         while let Some((_, finished_node)) = stack.pop() {
             if let Some((_, parent)) = stack.last_mut() {
@@ -77,7 +77,6 @@ impl MarkdownParser {
             root_nodes.push(node);
         }
 
-        let mut root_nodes = root_nodes;
         Self::thinning(&mut root_nodes, 1000); // Default threshold
         root_nodes
     }

@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::fs;
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Config {
@@ -34,7 +34,7 @@ pub fn load_config() -> Result<Config> {
     if !config_path.exists() {
         return Ok(Config::default());
     }
-    
+
     let content = fs::read_to_string(config_path)?;
     let config: Config = toml::from_str(&content)?;
     Ok(config)
@@ -43,7 +43,7 @@ pub fn load_config() -> Result<Config> {
 pub fn save_config(config: &Config) -> Result<()> {
     let dir = get_config_dir();
     fs::create_dir_all(&dir)?;
-    
+
     let path = dir.join("config.toml");
     let content = toml::to_string_pretty(config)?;
     fs::write(path, content)?;

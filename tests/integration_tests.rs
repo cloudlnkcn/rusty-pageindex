@@ -41,7 +41,11 @@ fn test_index_creation() {
 
     // 2.5 Write dummy config
     let config_path = config_dir.path().join("config.toml");
-    fs::write(&config_path, "openai_api_key = 'dummy'\ndefault_model = 'gpt-4o'").unwrap();
+    fs::write(
+        &config_path,
+        "openai_api_key = 'dummy'\ndefault_model = 'gpt-4o'",
+    )
+    .unwrap();
 
     // 3. Run indexer
     let mut cmd = Command::cargo_bin("rusty-page-indexer").unwrap();
@@ -74,7 +78,10 @@ fn test_index_creation() {
     assert!(!name.is_empty());
 
     // 5. Verify the unified tree index file exists
-    let index_path = config_dir.path().join("indices").join(format!("{}.json", hash));
+    let index_path = config_dir
+        .path()
+        .join("indices")
+        .join(format!("{}.json", hash));
     assert!(index_path.exists());
 
     // 6. Verify tree structure in index file
@@ -92,8 +99,12 @@ fn test_index_creation() {
     assert_eq!(nodes.len(), 2);
 
     // Find file and folder nodes (order may vary)
-    let has_doc1 = nodes.iter().any(|n| n["title"] == "doc1.md" && n["node_type"] == "File");
-    let has_subdir = nodes.iter().any(|n| n["title"] == "subdir" && n["node_type"] == "Folder");
+    let has_doc1 = nodes
+        .iter()
+        .any(|n| n["title"] == "doc1.md" && n["node_type"] == "File");
+    let has_subdir = nodes
+        .iter()
+        .any(|n| n["title"] == "subdir" && n["node_type"] == "Folder");
     assert!(has_doc1, "doc1.md file node missing");
     assert!(has_subdir, "subdir folder node missing");
 

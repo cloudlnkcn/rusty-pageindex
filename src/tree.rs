@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 pub enum NodeType {
     #[default]
-    Section,  // Content section within a file
-    File,     // A file node
-    Folder,   // A folder node
+    Section, // Content section within a file
+    File,   // A file node
+    Folder, // A folder node
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -15,7 +15,7 @@ pub struct Node {
     #[serde(default)]
     pub node_type: NodeType,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,  // Relative path for file/folder nodes
+    pub path: Option<String>, // Relative path for file/folder nodes
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]

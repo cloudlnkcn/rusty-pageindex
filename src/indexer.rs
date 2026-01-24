@@ -1,10 +1,10 @@
-use std::path::{Path, PathBuf};
-use rayon::prelude::*;
-use colored::*;
-use anyhow::Result;
-use indicatif::{ProgressBar, ProgressStyle};
-use walkdir::WalkDir;
 use crate::{config, generator, llm, manifest, tree};
+use anyhow::Result;
+use colored::*;
+use indicatif::{ProgressBar, ProgressStyle};
+use rayon::prelude::*;
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
 
 /// Parsed file result from parallel processing
 struct ParsedFile {
@@ -37,7 +37,8 @@ pub async fn run_index(
     if dry_run {
         println!("{}", "🔍 Dry Run: Checking files...".bold().yellow());
         for file_path in &entries {
-            let relative_path = file_path.strip_prefix(&path)
+            let relative_path = file_path
+                .strip_prefix(&path)
                 .unwrap_or(file_path)
                 .to_string_lossy()
                 .to_string();
@@ -59,20 +60,27 @@ pub async fn run_index(
         return Ok(());
     }
 
-    println!("{} Parsing {} files in parallel...", "🚀".green(), entries.len().to_string().bold());
+    println!(
+        "{} Parsing {} files in parallel...",
+        "🚀".green(),
+        entries.len().to_string().bold()
+    );
 
     // Phase 1: Parallel file parsing (CPU-bound, use Rayon)
     let pb = ProgressBar::new(entries.len() as u64);
     pb.set_style(
         ProgressStyle::default_bar()
-            .template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} {msg}")?
+            .template(
+                "{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} {msg}",
+            )?
             .progress_chars("#>-"),
     );
 
     let parsed_files: Vec<ParsedFile> = entries
         .par_iter()
         .filter_map(|file_path| {
-            let relative_path = file_path.strip_prefix(&path)
+            let relative_path = file_path
+                .strip_prefix(&path)
                 .unwrap_or(file_path)
                 .to_string_lossy()
                 .to_string();
@@ -87,13 +95,14 @@ pub async fn run_index(
             };
 
             // Skip if cached and not forced
-            if !force {
-                if let Some(meta) = manifest.files.get(&relative_path) {
-                    if meta.hash == current_hash {
-                        pb.inc(1);
-                        return None; // Cached, skip parsing
-                    }
-                }
+            if !force
+                && manifest
+                    .files
+                    .get(&relative_path)
+                    .is_some_and(|meta| meta.hash == current_hash)
+            {
+                pb.inc(1);
+                return None; // Cached, skip parsing
             }
 
             // Parse file content (CPU-bound)
@@ -119,7 +128,8 @@ pub async fn run_index(
 
     // Phase 2: Build unified folder tree
     println!("{} Building folder tree...", "🌲".green());
-    let root_name = path.file_name()
+    let root_name = path
+        .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string());
 
@@ -128,7 +138,12 @@ pub async fn run_index(
 
     // Build folder structure and insert parsed files
     for parsed in &parsed_files {
-        insert_file_into_tree(&mut root, &parsed.relative_path, &parsed.nodes, &mut node_counter);
+        insert_file_into_tree(
+            &mut root,
+            &parsed.relative_path,
+            &parsed.nodes,
+            &mut node_counter,
+        );
     }
 
     // Phase 3: LLM enrichment (if enabled) - async for I/O bound operations
@@ -142,7 +157,9 @@ pub async fn run_index(
 
         // Enrich all nodes in the tree
         let mut nodes_vec = vec![root];
-        generator.enrich_tree(&mut nodes_vec, &config.default_model).await?;
+        generator
+            .enrich_tree(&mut nodes_vec, &config.default_model)
+            .await?;
         root = nodes_vec.into_iter().next().unwrap();
     }
 
@@ -195,16 +212,17 @@ pub async fn run_index(
 
 /// Parse a file synchronously (for Rayon parallel execution)
 fn parse_file_sync(path: &Path) -> Result<Vec<tree::Node>> {
-    let extension = path.extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
 
     match extension {
         "pdf" => {
             let text = crate::parser::pdf::PdfParser::extract_text(path)?;
             let mut root = tree::Node::new(
-                path.file_name().unwrap_or_default().to_string_lossy().into(),
-                "root".to_string()
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into(),
+                "root".to_string(),
             );
             root.text = Some(text);
             Ok(vec![root])
@@ -254,9 +272,10 @@ fn insert_file_into_tree(
         } else {
             // Find or create folder node
             let folder_path = parts[..=i].join("/");
-            let existing_idx = current.nodes.iter().position(|n| {
-                n.node_type == tree::NodeType::Folder && n.title == *part
-            });
+            let existing_idx = current
+                .nodes
+                .iter()
+                .position(|n| n.node_type == tree::NodeType::Folder && n.title == *part);
 
             if let Some(idx) = existing_idx {
                 current = &mut current.nodes[idx];
@@ -286,7 +305,7 @@ fn renumber_children(node: &mut tree::Node, counter: &mut u32) {
 
 /// Compute a hash representing the entire tree
 fn compute_tree_hash(files: &[ParsedFile]) -> String {
-    use sha2::{Sha256, Digest};
+    use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     for f in files {
         hasher.update(f.relative_path.as_bytes());

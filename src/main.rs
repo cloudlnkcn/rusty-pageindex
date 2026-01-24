@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Command, CommandFactory, Parser, Subcommand};
-use clap_complete::{generate, Generator, Shell};
+use clap_complete::{Generator, Shell, generate};
 use colored::*;
-use dialoguer::{theme::ColorfulTheme, Password};
+use dialoguer::{Password, theme::ColorfulTheme};
 use std::path::PathBuf;
 
 // Import from the library crate
@@ -92,7 +92,7 @@ enum Commands {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    
+
     if cli.no_color {
         control::set_override(false);
     }
@@ -165,8 +165,19 @@ async fn handle_info(config: config::Config) -> Result<()> {
 
     println!("{}", "📑 RustyPageIndex System Information".bold().blue());
     println!("{}", "------------------------------------".blue());
-    println!("{:<15} {}", "API Base:".bold(), config.openai_api_base.as_deref().unwrap_or("https://api.openai.com/v1 (Default)"));
-    println!("{:<15} {}", "Default Model:".bold(), config.default_model.cyan());
+    println!(
+        "{:<15} {}",
+        "API Base:".bold(),
+        config
+            .openai_api_base
+            .as_deref()
+            .unwrap_or("https://api.openai.com/v1 (Default)")
+    );
+    println!(
+        "{:<15} {}",
+        "Default Model:".bold(),
+        config.default_model.cyan()
+    );
     println!("{:<15} {:?}", "Config Dir:".bold(), config_dir);
     println!(
         "{:<15} {}",
@@ -177,8 +188,16 @@ async fn handle_info(config: config::Config) -> Result<()> {
             "✅ Key Set".green()
         }
     );
-    println!("{:<15} {}", "Indexed Files:".bold(), manifest.files.len().to_string().yellow());
-    println!("{:<15} {}", "Index Size:".bold(), format!("{:.2} MB", total_size as f64 / 1_048_576.0).yellow());
+    println!(
+        "{:<15} {}",
+        "Indexed Files:".bold(),
+        manifest.files.len().to_string().yellow()
+    );
+    println!(
+        "{:<15} {}",
+        "Index Size:".bold(),
+        format!("{:.2} MB", total_size as f64 / 1_048_576.0).yellow()
+    );
 
     Ok(())
 }
@@ -201,7 +220,11 @@ async fn handle_index(
     if dry_run {
         println!("{}", "🔍 Dry Run: Checking files...".bold().yellow());
     } else {
-        println!("{} Starting batch index for: {}", "🚀".green(), path.display().to_string().bold());
+        println!(
+            "{} Starting batch index for: {}",
+            "🚀".green(),
+            path.display().to_string().bold()
+        );
     }
 
     indexer::run_index(path, force, enrich, dry_run, config).await?;
@@ -218,17 +241,23 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
     let llm_client = llm::LlmClient::new(config.openai_api_key, config.openai_api_base);
     let generator = generator::TreeGenerator::new(llm_client);
 
-    println!("{} Searching for: \"{}\"...", "🔍".blue(), query.bold().cyan());
+    println!(
+        "{} Searching for: \"{}\"...",
+        "🔍".blue(),
+        query.bold().cyan()
+    );
 
     // Determine which indices to search
     let indices_to_search: Vec<(&String, &manifest::IndexEntry)> = if let Some(ref p) = path {
         let path_str = p.to_string_lossy().to_string();
         // Find matching index by path or name
-        manifest.indices.iter()
+        manifest
+            .indices
+            .iter()
             .filter(|(abs_path, entry)| {
-                abs_path.ends_with(&path_str) ||
-                entry.name == path_str ||
-                abs_path.contains(&path_str)
+                abs_path.ends_with(&path_str)
+                    || entry.name == path_str
+                    || abs_path.contains(&path_str)
             })
             .collect()
     } else {
@@ -239,9 +268,18 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
     if indices_to_search.is_empty() {
         // Fallback to legacy merkle_root for backward compatibility
         if let Some(ref merkle_root) = manifest.merkle_root {
-            let index_path = config_dir.join("indices").join(format!("{}.json", merkle_root.hash));
+            let index_path = config_dir
+                .join("indices")
+                .join(format!("{}.json", merkle_root.hash));
             if index_path.exists() {
-                return search_single_index(&generator, &index_path, &query, &config.default_model, "legacy").await;
+                return search_single_index(
+                    &generator,
+                    &index_path,
+                    &query,
+                    &config.default_model,
+                    "legacy",
+                )
+                .await;
             }
         }
         anyhow::bail!("No indices found. Run `index <path>` first.");
@@ -249,9 +287,15 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
 
     let mut total_matches = 0;
     for (_abs_path, entry) in indices_to_search {
-        let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+        let index_path = config_dir
+            .join("indices")
+            .join(format!("{}.json", entry.hash));
         if !index_path.exists() {
-            eprintln!("{} Index file missing for {}, skipping...", "⚠".yellow(), entry.name);
+            eprintln!(
+                "{} Index file missing for {}, skipping...",
+                "⚠".yellow(),
+                entry.name
+            );
             continue;
         }
 
@@ -270,7 +314,11 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
         }
 
         total_matches += matches.len();
-        println!("  {} Found {} matches", "📂".green(), matches.len().to_string().bold());
+        println!(
+            "  {} Found {} matches",
+            "📂".green(),
+            matches.len().to_string().bold()
+        );
 
         for m in matches {
             let file_path = m.path.as_deref().unwrap_or(&m.title);
@@ -291,9 +339,16 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
     }
 
     if total_matches == 0 {
-        println!("\n{}", "No relevant content found across all indices.".yellow());
+        println!(
+            "\n{}",
+            "No relevant content found across all indices.".yellow()
+        );
     } else {
-        println!("\n{} Total matches: {}", "✨".green(), total_matches.to_string().bold());
+        println!(
+            "\n{} Total matches: {}",
+            "✨".green(),
+            total_matches.to_string().bold()
+        );
     }
 
     Ok(())
@@ -316,7 +371,12 @@ async fn search_single_index(
         return Ok(());
     }
 
-    println!("{} Found {} matches in {}", "📂".green(), matches.len().to_string().bold(), name);
+    println!(
+        "{} Found {} matches in {}",
+        "📂".green(),
+        matches.len().to_string().bold(),
+        name
+    );
 
     for m in matches {
         let file_path = m.path.as_deref().unwrap_or(&m.title);
@@ -341,7 +401,10 @@ async fn handle_list() -> Result<()> {
     let manifest = manifest::Manifest::load(&config_dir)?;
 
     if manifest.indices.is_empty() {
-        println!("{}", "No indices found. Run `index <path>` to create one.".yellow());
+        println!(
+            "{}",
+            "No indices found. Run `index <path>` to create one.".yellow()
+        );
         return Ok(());
     }
 
@@ -349,7 +412,9 @@ async fn handle_list() -> Result<()> {
     println!("{}", "─".repeat(60).dimmed());
 
     for (abs_path, entry) in &manifest.indices {
-        let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+        let index_path = config_dir
+            .join("indices")
+            .join(format!("{}.json", entry.hash));
         let size = std::fs::metadata(&index_path)
             .map(|m| format!("{:.1} KB", m.len() as f64 / 1024.0))
             .unwrap_or_else(|_| "missing".red().to_string());
@@ -367,7 +432,10 @@ async fn handle_list() -> Result<()> {
     }
 
     println!("{}", "─".repeat(60).dimmed());
-    println!("Total: {} indices", manifest.indices.len().to_string().bold());
+    println!(
+        "Total: {} indices",
+        manifest.indices.len().to_string().bold()
+    );
 
     Ok(())
 }
@@ -379,8 +447,10 @@ async fn handle_clean(target: Option<String>, all: bool) -> Result<()> {
     if all {
         // Remove all indices
         let count = manifest.indices.len();
-        for (_, entry) in &manifest.indices {
-            let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+        for entry in manifest.indices.values() {
+            let index_path = config_dir
+                .join("indices")
+                .join(format!("{}.json", entry.hash));
             if index_path.exists() {
                 std::fs::remove_file(&index_path)?;
             }
@@ -399,13 +469,26 @@ async fn handle_clean(target: Option<String>, all: bool) -> Result<()> {
     ))?;
 
     // Find matching index
-    let matching: Vec<String> = manifest.indices.keys()
-        .filter(|k| k.ends_with(&target) || k.contains(&target) || manifest.indices.get(*k).map(|e| e.name == target).unwrap_or(false))
+    let matching: Vec<String> = manifest
+        .indices
+        .keys()
+        .filter(|k| {
+            k.ends_with(&target)
+                || k.contains(&target)
+                || manifest
+                    .indices
+                    .get(*k)
+                    .map(|e| e.name == target)
+                    .unwrap_or(false)
+        })
         .cloned()
         .collect();
 
     if matching.is_empty() {
-        anyhow::bail!("No index found matching '{}'. Use `list` to see available indices.", target);
+        anyhow::bail!(
+            "No index found matching '{}'. Use `list` to see available indices.",
+            target
+        );
     }
 
     if matching.len() > 1 {
@@ -419,7 +502,9 @@ async fn handle_clean(target: Option<String>, all: bool) -> Result<()> {
     let key = &matching[0];
     if let Some(entry) = manifest.indices.remove(key) {
         // Remove index file
-        let index_path = config_dir.join("indices").join(format!("{}.json", entry.hash));
+        let index_path = config_dir
+            .join("indices")
+            .join(format!("{}.json", entry.hash));
         if index_path.exists() {
             std::fs::remove_file(&index_path)?;
         }
@@ -429,7 +514,12 @@ async fn handle_clean(target: Option<String>, all: bool) -> Result<()> {
         manifest.files.retain(|k, _| !k.starts_with(&prefix));
 
         manifest.save(&config_dir)?;
-        println!("{} Removed index: {} ({})", "🗑️".green(), entry.name.bold(), key);
+        println!(
+            "{} Removed index: {} ({})",
+            "🗑️".green(),
+            entry.name.bold(),
+            key
+        );
     }
 
     Ok(())
@@ -441,13 +531,15 @@ fn find_subtree(nodes: &[tree::Node], path: &str) -> Option<Vec<tree::Node>> {
     for node in nodes {
         // Check if this node matches the path prefix
         if let Some(ref node_path) = node.path {
-            if node_path == path || path.starts_with(&format!("{}/", node_path)) {
+            let matches_prefix = node_path == path || path.starts_with(&format!("{}/", node_path));
+            if matches_prefix {
                 if node_path == path {
                     // Exact match - return this node's children (or the node itself if leaf)
-                    if node.nodes.is_empty() {
-                        return Some(vec![node.clone()]);
-                    }
-                    return Some(node.nodes.clone());
+                    return if node.nodes.is_empty() {
+                        Some(vec![node.clone()])
+                    } else {
+                        Some(node.nodes.clone())
+                    };
                 }
                 // Path is deeper - recurse into children
                 if let Some(found) = find_subtree(&node.nodes, path) {
@@ -456,12 +548,14 @@ fn find_subtree(nodes: &[tree::Node], path: &str) -> Option<Vec<tree::Node>> {
             }
         }
         // Also check by title for folder names
-        if node.title == path || path.starts_with(&format!("{}/", node.title)) {
+        let title_matches = node.title == path || path.starts_with(&format!("{}/", node.title));
+        if title_matches {
             if node.title == path {
-                if node.nodes.is_empty() {
-                    return Some(vec![node.clone()]);
-                }
-                return Some(node.nodes.clone());
+                return if node.nodes.is_empty() {
+                    Some(vec![node.clone()])
+                } else {
+                    Some(node.nodes.clone())
+                };
             }
             if let Some(found) = find_subtree(&node.nodes, path) {
                 return Some(found);

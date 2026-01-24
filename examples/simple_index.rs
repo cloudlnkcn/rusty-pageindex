@@ -1,6 +1,6 @@
 use rusty_page_indexer::{config, indexer};
-use std::path::PathBuf;
 use std::env;
+use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,7 +17,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     if config.openai_api_key.is_empty() {
-        eprintln!("❌ API Key missing. Please set OPENAI_API_KEY env var or run 'rusty-page-indexer auth'.");
+        eprintln!(
+            "❌ API Key missing. Please set OPENAI_API_KEY env var or run 'rusty-page-indexer auth'."
+        );
         return Ok(());
     }
 

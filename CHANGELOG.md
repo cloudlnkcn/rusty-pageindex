@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.4.0] - 2025-01-24
+
+### Added
+- **Multi-repository support**: Index multiple folders/repos independently
+- **`list` command**: View all indexed repositories with sizes and paths
+- **`clean` command**: Remove specific indices or all at once
+- **Parallel indexing**: Uses Rayon for parallel file parsing (~238 files in 0.04s)
+- **Unified tree architecture**: Folder → File → Section hierarchy
+- **Smart folder search**: Shows child file names for better LLM context
+- **Request timeouts**: Prevent hanging on slow LLM responses
+- **CI workflow**: Automated tests, clippy, and format checks on PR/push
+
+### Changed
+- Query now searches across ALL indexed repositories by default
+- `--path` flag filters to specific repository by name
+- Tree structure now uses `NodeType` enum (Section, File, Folder)
+- Manifest stores `indices` map instead of single `merkle_root`
+- File paths in manifest include absolute path prefix for uniqueness
+- Improved error messages for API and network failures
+
+### Fixed
+- Headerless markdown files now create "Document" node instead of empty tree
+- Single-folder roots auto-unwrap for better search results
+- Install script now properly detects OS and architecture
+
+## [0.3.0] - 2025-01-23
+
+### Added
+- LLM-powered enrichment with `--enrich` flag
+- Model compatibility testing (gemma3, llama3.2, qwen2.5, gpt-4o)
+- Numbered prompt format for better small model compatibility
+- Text preview in search when no summary available
+
+### Changed
+- Search prompts simplified for small models
+- Path filter uses `starts_with` instead of `contains`
+
+### Fixed
+- Headerless markdown parsing
+
+## [0.2.0] - 2025-01-22
+
+### Added
+- Initial public release
+- PDF and Markdown indexing
+- Semantic search with LLM reasoning
+- OpenAI and Ollama support
+- Shell completions
+- Cross-platform install scripts
+
+[0.4.0]: https://github.com/Algiras/rusty-pageindex/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/Algiras/rusty-pageindex/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Algiras/rusty-pageindex/releases/tag/v0.2.0

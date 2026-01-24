@@ -15,20 +15,22 @@ impl crate::generator::TreeGenerator {
             tree
         };
 
-        self.recursive_search(search_nodes, query, model, &mut relevant_nodes).await?;
+        self.recursive_search(search_nodes, query, model, &mut relevant_nodes)
+            .await?;
         Ok(relevant_nodes)
     }
 
-    async fn recursive_search<'a>(
+    async fn recursive_search(
         &self,
-        nodes: &'a [Node],
+        nodes: &[Node],
         query: &str,
         model: &str,
         results: &mut Vec<Node>,
     ) -> Result<()> {
         // Build numbered list for LLM - simpler format works better with small models
         // For folders, include child file names so LLM knows what's inside
-        let level_summary: Vec<_> = nodes.iter()
+        let level_summary: Vec<_> = nodes
+            .iter()
             .enumerate()
             .map(|(i, n)| {
                 if let Some(ref summary) = n.summary {
@@ -40,12 +42,16 @@ impl crate::generator::TreeGenerator {
                     format!("{}. {} - {}...", i + 1, n.title, preview)
                 } else if n.node_type == NodeType::Folder && !n.nodes.is_empty() {
                     // For folders, list child names
-                    let child_names: Vec<_> = n.nodes.iter()
-                        .take(10)
-                        .map(|c| c.title.as_str())
-                        .collect();
+                    let child_names: Vec<_> =
+                        n.nodes.iter().take(10).map(|c| c.title.as_str()).collect();
                     let suffix = if n.nodes.len() > 10 { "..." } else { "" };
-                    format!("{}. {} (contains: {}{})", i + 1, n.title, child_names.join(", "), suffix)
+                    format!(
+                        "{}. {} (contains: {}{})",
+                        i + 1,
+                        n.title,
+                        child_names.join(", "),
+                        suffix
+                    )
                 } else {
                     format!("{}. {}", i + 1, n.title)
                 }
@@ -57,7 +63,8 @@ impl crate::generator::TreeGenerator {
             Query: {}\n\n\
             Items:\n{}\n\n\
             Which items match? Reply with numbers only (e.g., 1, 3) or NONE.",
-            query, level_summary.join("\n")
+            query,
+            level_summary.join("\n")
         );
 
         let response: String = self.llm.query(model, prompt).await?;

@@ -1,9 +1,9 @@
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::Path;
-use sha2::{Sha256, Digest};
-use std::fs;
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FileMetadata {
@@ -24,8 +24,8 @@ pub struct Manifest {
 /// Entry for an indexed folder/repo
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct IndexEntry {
-    pub hash: String,        // Hash pointing to tree index file
-    pub name: String,        // Display name (folder name)
+    pub hash: String, // Hash pointing to tree index file
+    pub name: String, // Display name (folder name)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indexed_at: Option<String>, // ISO timestamp
 }
@@ -124,22 +124,25 @@ impl Manifest {
         // Build a temporary directory map
         // Map<ComponentPath, MerkleNode with Partial Hash>
         // Use a recursive functional approach or iterative build?
-        // Let's use a simpler iterative approach: 
+        // Let's use a simpler iterative approach:
         // 1. Create leaf nodes for all files.
         // 2. Group by parent directory.
         // 3. Hash parent directory = Hash(Sorted Children Hashes).
         // 4. Repeat until root.
-        
+
         let mut nodes: HashMap<String, MerkleNode> = HashMap::new();
 
         // 1. Create leaves
         for (path, meta) in &self.files {
-            nodes.insert(path.clone(), MerkleNode::new(path.clone(), meta.hash.clone()));
+            nodes.insert(
+                path.clone(),
+                MerkleNode::new(path.clone(), meta.hash.clone()),
+            );
         }
 
         // 2. Propagate up
         // Iterate paths sorted by length descending so we process leaves first
-        paths.sort_by(|a, b| b.len().cmp(&a.len()));
+        paths.sort_by_key(|b| std::cmp::Reverse(b.len()));
 
         let processed_parents: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -147,33 +150,45 @@ impl Manifest {
             let path_path = Path::new(path);
             if let Some(parent) = path_path.parent() {
                 let parent_str = parent.to_string_lossy().to_string();
-                if parent_str.is_empty() { continue; } // Root's parent is empty handled later
-                
-                if processed_parents.contains(&parent_str) { continue; }
-                
+                if parent_str.is_empty() {
+                    continue;
+                } // Root's parent is empty handled later
+
+                if processed_parents.contains(&parent_str) {
+                    continue;
+                }
+
                 // We need to gather all children of this parent
                 // (This is inefficient O(N^2) if not careful, better to build tree top-down or use Trie)
                 // Optimization: build a proper Trie structure first.
             }
         }
-        
+
         // Let's try a strict recursive Trie builder instead.
         self.merkle_root = Some(Self::build_recursive_node(&paths, &self.files, ""));
     }
 
-    fn build_recursive_node(paths: &[String], files: &HashMap<String, FileMetadata>, current_prefix: &str) -> MerkleNode {
+    fn build_recursive_node(
+        paths: &[String],
+        files: &HashMap<String, FileMetadata>,
+        current_prefix: &str,
+    ) -> MerkleNode {
         // Find direct children in this prefix
         let mut direct_files = Vec::new();
         let mut subdirs = std::collections::HashSet::new();
 
         for p in paths {
-            if !p.starts_with(current_prefix) { continue; }
-            
+            if !p.starts_with(current_prefix) {
+                continue;
+            }
+
             // Remove prefix
             let rest = p.strip_prefix(current_prefix).unwrap_or(p);
             let relative = rest.strip_prefix('/').unwrap_or(rest).to_string();
-            
-            if relative.is_empty() { continue; } // Should not happen for files but maybe dirs
+
+            if relative.is_empty() {
+                continue;
+            } // Should not happen for files but maybe dirs
 
             if relative.contains('/') {
                 // It's in a subdir
@@ -196,8 +211,12 @@ impl Manifest {
 
         // Add dir nodes
         for subdir in subdirs {
-            let full_subdir = if current_prefix.is_empty() { subdir.clone() } else { format!("{}/{}", current_prefix, subdir) };
-            
+            let full_subdir = if current_prefix.is_empty() {
+                subdir.clone()
+            } else {
+                format!("{}/{}", current_prefix, subdir)
+            };
+
             let child_node = Self::build_recursive_node(paths, files, &full_subdir);
             children.push(child_node);
         }
@@ -213,7 +232,11 @@ impl Manifest {
         }
         let hash = format!("{:x}", hasher.finalize());
 
-        let display_path = if current_prefix.is_empty() { ".".to_string() } else { current_prefix.to_string() };
+        let display_path = if current_prefix.is_empty() {
+            ".".to_string()
+        } else {
+            current_prefix.to_string()
+        };
 
         let mut node = MerkleNode::new(display_path, hash);
         node.children = children;
