@@ -18,14 +18,12 @@ This project is inspired by and compatible with the concepts introduced by [Vect
 - **Custom Base URL**: Fully supports OpenAI-compatible APIs (e.g., LocalAI, vLLM, Ollama) by allowing custom `OPENAI_API_BASE` configuration.
 - **Async SDK**: Built on top of the `async-openai` crate for reliable, async-first LLM interactions.
 
-### 3. Dynamic Tree Insertion (RATI Logic)
-Inspired by **Recursive Abstractive Tree Insertion (RATI)** and **MCTS**, RustyPageIndex goes beyond static indexing:
+### 3. LLM-Powered Enrichment
+Optionally enhance your index with AI-generated summaries:
 
-- **LLM-Guided Tree Walk**: When adding new content, the system performs a top-down "walk" from the root. The LLM identifies the most semantically relevant branch at each level.
-- **Path-Based Backpropagation**: Once a leaf or insertion point is found:
-  1. The new content is attached.
-  2. The system **backpropagates** updates by re-summarizing only the parent nodes along that specific path.
-  3. This ensures the hierarchy stays consistent without needing a full rebuild of the corpus.
+- **Node Summarization**: Use `--enrich` to generate concise summaries for each section
+- **Improved Search**: Summaries help the LLM find relevant content more accurately
+- **Incremental Updates**: Only new or changed files are re-processed (hash-based caching)
 
 ---
 
