@@ -243,7 +243,9 @@ fn insert_file_into_tree(
     file_nodes: &[tree::Node],
     counter: &mut u32,
 ) {
-    let parts: Vec<&str> = relative_path.split('/').collect();
+    // Normalize path separators for cross-platform compatibility
+    let normalized_path = relative_path.replace('\\', "/");
+    let parts: Vec<&str> = normalized_path.split('/').collect();
     let mut current = root;
 
     // Navigate/create folder structure

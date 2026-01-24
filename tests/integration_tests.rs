@@ -105,8 +105,16 @@ fn test_index_creation() {
     let has_subdir = nodes
         .iter()
         .any(|n| n["title"] == "subdir" && n["node_type"] == "Folder");
-    assert!(has_doc1, "doc1.md file node missing");
-    assert!(has_subdir, "subdir folder node missing");
+    assert!(
+        has_doc1,
+        "doc1.md file node missing. Nodes: {:?}",
+        nodes.iter().map(|n| &n["title"]).collect::<Vec<_>>()
+    );
+    assert!(
+        has_subdir,
+        "subdir folder node missing. Nodes: {:?}",
+        nodes.iter().map(|n| &n["title"]).collect::<Vec<_>>()
+    );
 
     // Verify subdir contains doc2.md
     let subdir = nodes.iter().find(|n| n["title"] == "subdir").unwrap();
