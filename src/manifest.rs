@@ -106,7 +106,7 @@ impl Manifest {
         // Iterate paths sorted by length descending so we process leaves first
         paths.sort_by(|a, b| b.len().cmp(&a.len()));
 
-        let mut processed_parents: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let processed_parents: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for path in &paths {
             let path_path = Path::new(path);
@@ -155,12 +155,7 @@ impl Manifest {
         // Add file nodes
         for f in direct_files {
             if let Some(meta) = files.get(&f) {
-                let name = Path::new(&f).file_name().unwrap().to_string_lossy().to_string();
-                 // Use name as path for child node relative to this node? 
-                 // MerkleNode path field implies usually full path or Name.
-                 // Let's use Full Path for easy lookup, but hash only Name + ContentHash?
-                 // For reproducibility, Name + Hash.
-                 children.push(MerkleNode::new(f.clone(), meta.hash.clone()));
+                children.push(MerkleNode::new(f.clone(), meta.hash.clone()));
             }
         }
 
@@ -183,7 +178,6 @@ impl Manifest {
         }
         let hash = format!("{:x}", hasher.finalize());
 
-        let name = Path::new(current_prefix).file_name().unwrap_or_default().to_string_lossy().to_string();
         let display_path = if current_prefix.is_empty() { ".".to_string() } else { current_prefix.to_string() };
 
         let mut node = MerkleNode::new(display_path, hash);
