@@ -28,6 +28,10 @@ struct Cli {
     /// 🎨 Disable colored output
     #[arg(long, global = true, default_value_t = false)]
     no_color: bool,
+
+    /// 🐛 Enable debug logging and record to file
+    #[arg(long, global = true, default_value_t = false)]
+    debug: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -106,13 +110,25 @@ async fn main() -> Result<()> {
     // Initialize logging
     let config_dir = config::get_config_dir();
     std::fs::create_dir_all(&config_dir)?;
+    
+    // Internal persistent log
     let log_file = std::fs::File::create(config_dir.join("debug.log"))?;
-
-    tracing_subscriber::registry()
-        .with(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()))
+    
+    let level = if cli.debug { tracing::Level::DEBUG } else { tracing::Level::INFO };
+    
+    let registry = tracing_subscriber::registry()
+        .with(EnvFilter::from_default_env().add_directive(level.into()))
         .with(fmt::layer().with_writer(std::io::stderr).with_ansi(!cli.no_color))
-        .with(fmt::layer().with_writer(log_file).with_ansi(false))
-        .init();
+        .with(fmt::layer().with_writer(log_file).with_ansi(false));
+
+    // If --debug is set, also create a local report file for the user to share
+    if cli.debug {
+        let report_file = std::fs::File::create("rusty-page-indexer-report.log")?;
+        registry.with(fmt::layer().with_writer(report_file).with_ansi(false)).init();
+        tracing::info!("Debug mode enabled. Recording report to: rusty-page-indexer-report.log");
+    } else {
+        registry.init();
+    }
 
     let config = config::load_config().unwrap_or_default();
 
