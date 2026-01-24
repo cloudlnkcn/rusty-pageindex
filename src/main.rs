@@ -313,9 +313,7 @@ async fn handle_query(
         let content = std::fs::read_to_string(&index_path)?;
         let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
 
-        let matches = generator
-            .search(&tree, &query, &config.default_model)
-            .await?;
+        let matches = generator.search(&tree, &query, &model).await?;
 
         if matches.is_empty() {
             println!("  {}", "No matches in this index.".dimmed());
