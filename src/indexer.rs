@@ -148,7 +148,17 @@ pub async fn run_index(
 
     // Phase 3: LLM enrichment (if enabled) - async for I/O bound operations
     if enrich && !parsed_files.is_empty() {
-        println!("{} Enriching with LLM summaries...", "✨".magenta());
+        tracing::info!("Starting LLM enrichment for tree: {}", root_name);
+        let total_nodes = root.count_nodes();
+        
+        let epb = ProgressBar::new(total_nodes as u64);
+        epb.set_style(
+            ProgressStyle::default_bar()
+                .template("{spinner:.magenta} [{elapsed_precise}] [{bar:40.magenta/blue}] {pos}/{len} {msg}")?
+                .progress_chars("#>-"),
+        );
+        epb.set_message("Summarizing nodes...");
+
         let llm_client = llm::LlmClient::new(
             config.openai_api_key.clone(),
             config.openai_api_base.clone(),
@@ -158,9 +168,12 @@ pub async fn run_index(
         // Enrich all nodes in the tree
         let mut nodes_vec = vec![root];
         generator
-            .enrich_tree(&mut nodes_vec, &config.default_model)
+            .enrich_tree(&mut nodes_vec, &config.default_model, Some(&epb))
             .await?;
         root = nodes_vec.into_iter().next().unwrap();
+        epb.finish_with_message("Enrichment complete!");
+    } else {
+        tracing::info!("Skipping enrichment (disabled or no new files)");
     }
 
     // Phase 4: Save unified tree index

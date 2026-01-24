@@ -42,34 +42,68 @@ impl TreeGenerator {
         }
     }
 
-    pub async fn enrich_tree(&self, nodes: &mut Vec<Node>, model: &str) -> Result<()> {
-        for node in nodes {
-            // Recurse first to get child summaries
-            Box::pin(self.enrich_tree(&mut node.nodes, model)).await?;
-            self.summarize_node(node, model).await?;
+    pub async fn enrich_tree(
+        &self,
+        nodes: &mut [Node],
+        model: &str,
+        pb: Option<&indicatif::ProgressBar>,
+    ) -> Result<()> {
+        use futures::future::join_all;
+
+        tracing::debug!("Enriching level with {} nodes", nodes.len());
+
+        let futures = nodes.iter_mut().map(|node| {
+            async move {
+                // 1. Recurse into children first (bottom-up)
+                if !node.nodes.is_empty() {
+                    Box::pin(self.enrich_tree(&mut node.nodes, model, pb)).await?;
+                }
+                
+                // 2. Summarize this node
+                self.summarize_node(node, model).await?;
+                
+                if let Some(p) = pb {
+                    p.inc(1);
+                }
+                Ok::<(), anyhow::Error>(())
+            }
+        });
+
+        // Execute all sibling nodes in parallel
+        let results = join_all(futures).await;
+        for res in results {
+            res?;
         }
+
         Ok(())
     }
 
     async fn summarize_node(&self, node: &mut Node, model: &str) -> Result<()> {
+        let span = tracing::info_span!("summarize_node", title = %node.title, id = %node.node_id);
+        let _enter = span.enter();
+        
         if let Some(ref text) = node.text {
+            tracing::debug!("Summarizing leaf node with text ({} chars)", text.len());
             let prompt = format!(
-                "Summarize the following section for a document index:\n\n{}",
+                "Summarize the following section briefly for a document index. Focus on key topics and purpose:\n\n{}",
                 text
             );
             node.summary = Some(self.llm.query(model, prompt).await?);
+            tracing::info!("Summarized leaf node: {}", node.title);
         } else if !node.nodes.is_empty() {
+            tracing::debug!("Summarizing branch node with {} children", node.nodes.len());
             let child_info: Vec<_> = node
                 .nodes
                 .iter()
                 .map(|n| format!("- {}: {:?}", n.title, n.summary))
                 .collect();
             let prompt = format!(
-                "Provide a high-level summary of the section '{}' based on these subsections:\n{}",
+                "Provide a very brief 1-sentence high-level summary of the section '{}' based on these subsections:\n{}",
                 node.title,
                 child_info.join("\n")
             );
             node.summary = Some(self.llm.query(model, prompt).await?);
+            tracing::info!("Summarized branch node: {}", node.title);
         }
         Ok(())
     }
@@ -82,6 +116,7 @@ impl TreeGenerator {
         target_id: &str,
         model: &str,
     ) -> Result<bool> {
+        tracing::debug!("Backpropagating summary for target_id: {}", target_id);
         for node in root_nodes {
             if node.node_id == target_id {
                 self.summarize_node(node, model).await?;

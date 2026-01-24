@@ -1,6 +1,6 @@
 [package]
 name = "rusty-page-indexer"
-version = "0.5.0"
+version = "0.5.1"
 authors = ["Algimantas Krasuaskas"]
 edition = "2024"
 description = "A high-performance, reasoning-based RAG indexer in Rust following the PageIndex pattern."
@@ -27,7 +27,7 @@ sha2 = "0.10.9"
 tokio = { version = "1.49.0", features = ["full"] }
 toml = "0.9.11"
 tracing = "0.1.44"
-tracing-subscriber = "0.3.22"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
 walkdir = "2.5.0"
 rayon = "1.10"
 colored = "3.0.0"

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 // Import from the library crate
 use rusty_page_indexer::{config, generator, indexer, llm, manifest, tree};
+use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -101,6 +102,17 @@ async fn main() -> Result<()> {
     if cli.no_color {
         control::set_override(false);
     }
+
+    // Initialize logging
+    let config_dir = config::get_config_dir();
+    std::fs::create_dir_all(&config_dir)?;
+    let log_file = std::fs::File::create(config_dir.join("debug.log"))?;
+
+    tracing_subscriber::registry()
+        .with(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()))
+        .with(fmt::layer().with_writer(std::io::stderr).with_ansi(!cli.no_color))
+        .with(fmt::layer().with_writer(log_file).with_ansi(false))
+        .init();
 
     let config = config::load_config().unwrap_or_default();
 

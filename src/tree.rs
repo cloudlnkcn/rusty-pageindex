@@ -75,4 +75,12 @@ impl Node {
             nodes: Vec::new(),
         }
     }
+
+    pub fn count_nodes(&self) -> usize {
+        1 + self.nodes.iter().map(|n| n.count_nodes()).sum::<usize>()
+    }
+
+    pub fn is_leaf(&self) -> bool {
+        self.nodes.is_empty()
+    }
 }
