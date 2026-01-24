@@ -26,7 +26,7 @@ pub struct Node {
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "children")]
     pub nodes: Vec<Node>,
 }
 

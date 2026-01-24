@@ -10,13 +10,15 @@ use rusty_page_indexer::{config, generator, indexer, llm, manifest, tree};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "rusty-page-indexer",
+    name = "RustyPageIndex",
     author = "Algimantas Krasuaskas",
-    version = "0.1.0",
-    about = "📑 A high-performance, reasoning-based RAG indexer in Rust",
-    long_about = "Rusty Page Indexer transforms PDFs and Markdown files into hierarchical semantic trees. \
-                  It uses LLMs to reason over document structures, providing vectorless retrieval \
-                  that maintains logical flow and context."
+    version = env!("CARGO_PKG_VERSION"),
+    about = "🦀 RustyPageIndex - High-performance, reasoning-based RAG indexer in Rust",
+    long_about = concat!(
+        "RustyPageIndex (v", env!("CARGO_PKG_VERSION"), ") transforms PDFs and Markdown files into hierarchical semantic trees. ",
+        "It uses LLMs to reason over document structures, providing vectorless retrieval ",
+        "that maintains logical flow and context. Inspired by VectifyAI/PageIndex."
+    )
 )]
 struct Cli {
     #[command(subcommand)]
