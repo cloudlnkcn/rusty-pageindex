@@ -5,6 +5,7 @@ use crate::tree::Node;
 use anyhow::{Result, bail};
 use std::path::Path;
 
+#[derive(Clone)]
 pub struct TreeGenerator {
     pub llm: LlmClient,
 }

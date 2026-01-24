@@ -1,6 +1,6 @@
 [package]
 name = "rusty-page-indexer"
-version = "0.5.1"
+version = "0.5.2"
 authors = ["Algimantas Krasuaskas"]
 edition = "2024"
 description = "A high-performance, reasoning-based RAG indexer in Rust following the PageIndex pattern."

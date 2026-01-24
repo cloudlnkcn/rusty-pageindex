@@ -10,6 +10,7 @@ const LLM_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct LlmClient {
     client: Client<OpenAIConfig>,
     base_url: Option<String>,
+    semaphore: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl LlmClient {
@@ -21,10 +22,17 @@ impl LlmClient {
         }
 
         let client = Client::with_config(config);
-        Self { client, base_url }
+        Self { 
+            client, 
+            base_url,
+            semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(10)), // Limit to 10 concurrent requests
+        }
     }
 
     pub async fn query(&self, model: &str, prompt: String) -> Result<String> {
+        // Acquire semaphore permit
+        let _permit = self.semaphore.acquire().await?;
+
         let request = async_openai::types::chat::CreateChatCompletionRequestArgs::default()
             .model(model)
             .messages([

@@ -303,53 +303,63 @@ async fn handle_query(
         anyhow::bail!("No indices found. Run `index <path>` first.");
     }
 
-    let mut total_matches = 0;
+    let mut search_futures = Vec::new();
     for (_abs_path, entry) in indices_to_search {
-        let index_path = config_dir
-            .join("indices")
-            .join(format!("{}.json", entry.hash));
-        if !index_path.exists() {
-            eprintln!(
-                "{} Index file missing for {}, skipping...",
-                "⚠".yellow(),
-                entry.name
-            );
-            continue;
-        }
+        let entry = entry.clone();
+        let generator = generator.clone();
+        let query = query.clone();
+        let model = model.clone();
+        let config_dir = config_dir.clone();
 
-        println!("\n{} Searching in {}...", "📁".blue(), entry.name.bold());
+        search_futures.push(async move {
+            let index_path = config_dir
+                .join("indices")
+                .join(format!("{}.json", entry.hash));
+            
+            if !index_path.exists() {
+                return Ok::<Option<(String, Vec<tree::Node>)>, anyhow::Error>(None);
+            }
 
-        let content = std::fs::read_to_string(&index_path)?;
-        let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
+            let content = std::fs::read_to_string(&index_path)?;
+            let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
+            let matches = generator.search(&tree, &query, &model).await?;
+            
+            Ok(Some((entry.name, matches)))
+        });
+    }
 
-        let matches = generator.search(&tree, &query, &model).await?;
+    let results = futures::future::join_all(search_futures).await;
+    let mut total_matches = 0;
 
-        if matches.is_empty() {
-            println!("  {}", "No matches in this index.".dimmed());
-            continue;
-        }
+    for res in results {
+        if let Some((name, matches)) = res? {
+            if matches.is_empty() {
+                continue;
+            }
 
-        total_matches += matches.len();
-        println!(
-            "  {} Found {} matches",
-            "📂".green(),
-            matches.len().to_string().bold()
-        );
-
-        for m in matches {
-            let file_path = m.path.as_deref().unwrap_or(&m.title);
+            println!("\n{} Results from {}...", "📁".blue(), name.bold());
+            total_matches += matches.len();
             println!(
-                "\n  {} [{}]: {}",
-                "📍".magenta(),
-                file_path.bold().cyan(),
-                m.title.bold()
+                "  {} Found {} matches",
+                "📂".green(),
+                matches.len().to_string().bold()
             );
-            if let Some(txt) = m.text {
-                println!("  {}", "---".dimmed());
-                for line in txt.lines() {
-                    println!("  {}", line);
+
+            for m in matches {
+                let file_path = m.path.as_deref().unwrap_or(&m.title);
+                println!(
+                    "\n  {} [{}]: {}",
+                    "📍".magenta(),
+                    file_path.bold().cyan(),
+                    m.title.bold()
+                );
+                if let Some(txt) = m.text {
+                    println!("  {}", "---".dimmed());
+                    for line in txt.lines() {
+                        println!("  {}", line);
+                    }
+                    println!("  {}", "---".dimmed());
                 }
-                println!("  {}", "---".dimmed());
             }
         }
     }
