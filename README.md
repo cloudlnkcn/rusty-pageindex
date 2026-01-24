@@ -139,17 +139,61 @@ rusty-page-indexer info
 
 ## 🤖 Model Compatibility
 
+### OpenAI Models (Remote)
+
+| Model | Cost | Speed | Notes |
+|-------|------|-------|-------|
+| `gpt-4o` | $$$ | Fast | Best accuracy, recommended for complex queries |
+| `gpt-4o-mini` | $ | Very Fast | Great balance of cost and quality ⭐ |
+| `gpt-4.1-mini` | $ | Very Fast | Latest mini variant |
+| `gpt-4-turbo` | $$ | Fast | Good for detailed reasoning |
+| `gpt-3.5-turbo` | ¢ | Very Fast | Budget option, decent accuracy |
+
+```bash
+# Configure for OpenAI
+rusty-page-indexer auth --api-key "sk-..." --model "gpt-4o-mini"
+
+# Override model per query
+rusty-page-indexer query "question" --model gpt-4o
+```
+
+### Local Models (Ollama)
+
 | Model | Size | Works | Notes |
 |-------|------|-------|-------|
 | `gemma3:1b` | 1B | ✅ | Minimum recommended for local use |
-| `llama3.2:latest` | 3B | ✅ | Good balance of speed and accuracy |
+| `llama3.2:latest` | 3B | ✅ | Good balance of speed and accuracy ⭐ |
 | `qwen2.5:7b` | 7B | ✅ | Reliable, slightly conservative |
 | `llama3.1:latest` | 8B | ✅ | Excellent accuracy |
-| `gpt-4o` | - | ✅ | Best overall (requires API key) |
+| `mistral:7b` | 7B | ✅ | Fast and capable |
+| `phi3:mini` | 3.8B | ✅ | Microsoft's compact model |
 | `qwen2.5:0.5b` | 0.5B | ❌ | Too small, unreliable responses |
 | `tinyllama:1.1b` | 1.1B | ❌ | Doesn't follow output format |
 
-**Recommendation**: Use `--enrich` during indexing for significantly better search quality.
+```bash
+# Configure for Ollama
+rusty-page-indexer auth --api-key "ollama" --api-base "http://localhost:11434/v1" --model "llama3.2"
+
+# Make sure Ollama is running
+ollama serve
+```
+
+### OpenAI-Compatible APIs
+
+Works with any OpenAI-compatible endpoint:
+
+```bash
+# Azure OpenAI
+rusty-page-indexer auth --api-key "your-key" --api-base "https://your-resource.openai.azure.com/v1" --model "gpt-4"
+
+# Together AI
+rusty-page-indexer auth --api-key "your-key" --api-base "https://api.together.xyz/v1" --model "meta-llama/Llama-3-70b-chat-hf"
+
+# Groq
+rusty-page-indexer auth --api-key "your-key" --api-base "https://api.groq.com/openai/v1" --model "llama3-70b-8192"
+```
+
+**Recommendation**: Use `gpt-4o-mini` for remote or `llama3.2` for local. Add `--enrich` during indexing for better search quality.
 
 ---
 
