@@ -68,6 +68,9 @@ enum Commands {
         /// Optional: Limit search to a specific indexed repo/folder
         #[arg(short, long)]
         path: Option<PathBuf>,
+        /// Override the default model for this query
+        #[arg(short, long)]
+        model: Option<String>,
     },
     /// 📋 List all indexed repositories/folders
     List,
@@ -113,7 +116,7 @@ async fn main() -> Result<()> {
             enrich,
             dry_run,
         } => handle_index(path, force, enrich, dry_run, config).await?,
-        Commands::Query { query, path } => handle_query(query, path, config).await?,
+        Commands::Query { query, path, model } => handle_query(query, path, model, config).await?,
         Commands::List => handle_list().await?,
         Commands::Clean { target, all } => handle_clean(target, all).await?,
         Commands::Completions { shell } => handle_completions(shell).await?,
@@ -231,11 +234,17 @@ async fn handle_index(
     Ok(())
 }
 
-async fn handle_query(query: String, path: Option<PathBuf>, config: config::Config) -> Result<()> {
+async fn handle_query(
+    query: String,
+    path: Option<PathBuf>,
+    model_override: Option<String>,
+    config: config::Config,
+) -> Result<()> {
     if config.openai_api_key.is_empty() {
         anyhow::bail!("{} API Key missing! Run `auth` first.", "❌".red());
     }
 
+    let model = model_override.unwrap_or(config.default_model.clone());
     let config_dir = config::get_config_dir();
     let manifest = manifest::Manifest::load(&config_dir)?;
     let llm_client = llm::LlmClient::new(config.openai_api_key, config.openai_api_base);
@@ -276,7 +285,7 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
                     &generator,
                     &index_path,
                     &query,
-                    &config.default_model,
+                    &model,
                     "legacy",
                 )
                 .await;
