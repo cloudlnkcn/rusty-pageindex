@@ -1,11 +1,17 @@
-use std::path::PathBuf;
-use std::sync::Arc;
-use futures::stream::{self, StreamExt};
+use std::path::{Path, PathBuf};
+use rayon::prelude::*;
 use colored::*;
 use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
 use walkdir::WalkDir;
-use crate::{config, generator, llm, manifest};
+use crate::{config, generator, llm, manifest, tree};
+
+/// Parsed file result from parallel processing
+struct ParsedFile {
+    relative_path: String,
+    hash: String,
+    nodes: Vec<tree::Node>,
+}
 
 pub async fn run_index(
     path: PathBuf,
@@ -14,15 +20,10 @@ pub async fn run_index(
     dry_run: bool,
     config: config::Config,
 ) -> Result<()> {
-
     let config_dir = config::get_config_dir();
-    // Use Arc for shared read access in async tasks
-    let manifest = Arc::new(manifest::Manifest::load(&config_dir)?);
-    let llm_client = Arc::new(llm::LlmClient::new(
-        config.openai_api_key.clone(),
-        config.openai_api_base.clone(),
-    ));
-    
+    let manifest = manifest::Manifest::load(&config_dir)?;
+
+    // Collect all indexable files
     let entries: Vec<_> = WalkDir::new(&path)
         .into_iter()
         .filter_map(|e| e.ok())
@@ -30,17 +31,18 @@ pub async fn run_index(
             let ext = e.path().extension().and_then(|s| s.to_str()).unwrap_or("");
             ext == "pdf" || ext == "md"
         })
+        .map(|e| e.path().to_path_buf())
         .collect();
 
     if dry_run {
-        for entry in entries {
-            let file_path = entry.path();
+        println!("{}", "🔍 Dry Run: Checking files...".bold().yellow());
+        for file_path in &entries {
             let relative_path = file_path.strip_prefix(&path)
                 .unwrap_or(file_path)
                 .to_string_lossy()
                 .to_string();
             let current_hash = manifest::Manifest::compute_hash(file_path)?;
-            
+
             let status = if let Some(meta) = manifest.files.get(&relative_path) {
                 if meta.hash == current_hash && !force {
                     "Cached".green()
@@ -50,125 +52,235 @@ pub async fn run_index(
             } else {
                 "New file".cyan()
             };
-            
+
             println!("{:<15} {}", status, relative_path);
         }
         println!("\n{}", "Dry run complete. No changes made.".bold().yellow());
         return Ok(());
     }
 
+    println!("{} Parsing {} files in parallel...", "🚀".green(), entries.len().to_string().bold());
+
+    // Phase 1: Parallel file parsing (CPU-bound, use Rayon)
     let pb = ProgressBar::new(entries.len() as u64);
     pb.set_style(
         ProgressStyle::default_bar()
-            .template(
-                "{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} ({eta}) {msg}",
-            )?
+            .template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} {msg}")?
             .progress_chars("#>-"),
     );
-    let pb = Arc::new(pb);
 
-    // Limit concurrency to avoid hitting file handle limits or API rate limits
-    const CONCURRENCY: usize = 5;
+    let parsed_files: Vec<ParsedFile> = entries
+        .par_iter()
+        .filter_map(|file_path| {
+            let relative_path = file_path.strip_prefix(&path)
+                .unwrap_or(file_path)
+                .to_string_lossy()
+                .to_string();
 
-    let mut updates = std::collections::HashMap::new();
-
-    {
-        let results = stream::iter(entries)
-            .map(|entry| {
-                let manifest = Arc::clone(&manifest);
-                let llm_client = Arc::clone(&llm_client);
-                let config_dir = config_dir.clone();
-                let model = config.default_model.clone();
-                let root_path = path.clone();
-                let pb = Arc::clone(&pb);
-
-                async move {
-                    let file_path = entry.path().to_path_buf();
-                    let relative_path = file_path.strip_prefix(&root_path)
-                        .unwrap_or(&file_path)
-                        .to_string_lossy()
-                        .to_string();
-                    
-                    // Compute hash (CPU bound, but fast enough for this mix)
-                    let current_hash = match manifest::Manifest::compute_hash(&file_path) {
-                        Ok(h) => h,
-                        Err(e) => return Err(anyhow::anyhow!("Failed to hash {:?}: {}", file_path, e)),
-                    };
-
-                    if !force {
-                        if let Some(meta) = manifest.files.get(&relative_path) {
-                            if meta.hash == current_hash {
-                                pb.set_message(format!(
-                                    "Skipping {}",
-                                    file_path.file_name().unwrap_or_default().to_string_lossy().dimmed()
-                                ));
-                                pb.inc(1);
-                                return Ok(None); // Skipped
-                            }
-                        }
-                    }
-
-                    pb.set_message(format!(
-                        "Indexing {}",
-                        file_path.file_name().unwrap_or_default().to_string_lossy().bold().cyan()
-                    ));
-
-                    let generator = generator::TreeGenerator::new(
-                         (*llm_client).clone()
-                    );
-
-                    let mut tree = generator.generate_from_file(&file_path).await
-                        .map_err(|e| anyhow::anyhow!("Failed to generate tree for {:?}: {}", file_path, e))?;
-
-                    if enrich {
-                        pb.set_message(format!(
-                            "Summarizing {}",
-                            file_path.file_name().unwrap_or_default().to_string_lossy().italic().magenta()
-                        ));
-                        generator.enrich_tree(&mut tree, &model).await
-                            .map_err(|e| anyhow::anyhow!("Failed to enrich {:?}: {}", file_path, e))?;
-                    }
-
-                    let index_dir = config_dir.join("indices");
-                    std::fs::create_dir_all(&index_dir)?;
-                    let index_name = format!("{}.json", current_hash);
-                    let index_path = index_dir.join(index_name);
-                    let json = serde_json::to_string_pretty(&tree)?;
-                    std::fs::write(index_path, json)?;
-
-                    let root_summary = tree.get(0).and_then(|n| n.summary.clone());
-                    
+            // Compute hash
+            let current_hash = match manifest::Manifest::compute_hash(file_path) {
+                Ok(h) => h,
+                Err(_) => {
                     pb.inc(1);
-                    Ok(Some((relative_path, current_hash, root_summary)))
+                    return None;
                 }
-            })
-            .buffer_unordered(CONCURRENCY);
+            };
 
-        let mut results = std::pin::pin!(results);
-
-        while let Some(res) = results.next().await {
-            match res {
-                Ok(Some((path, hash, summary))) => {
-                    updates.insert(path, manifest::FileMetadata { hash, summary });
+            // Skip if cached and not forced
+            if !force {
+                if let Some(meta) = manifest.files.get(&relative_path) {
+                    if meta.hash == current_hash {
+                        pb.inc(1);
+                        return None; // Cached, skip parsing
+                    }
                 }
-                Ok(None) => {} // Skipped
+            }
+
+            // Parse file content (CPU-bound)
+            let nodes = match parse_file_sync(file_path) {
+                Ok(n) => n,
                 Err(e) => {
-                    eprintln!("\n{} {}", "Error:".red(), e);
+                    eprintln!("\n{} Failed to parse {:?}: {}", "⚠".yellow(), file_path, e);
+                    pb.inc(1);
+                    return None;
                 }
+            };
+
+            pb.inc(1);
+            Some(ParsedFile {
+                relative_path,
+                hash: current_hash,
+                nodes,
+            })
+        })
+        .collect();
+
+    pb.finish_with_message("Parsing complete!");
+
+    // Phase 2: Build unified folder tree
+    println!("{} Building folder tree...", "🌲".green());
+    let root_name = path.file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| ".".to_string());
+
+    let mut root = tree::Node::new_folder(root_name, ".".to_string(), "0000".to_string());
+    let mut node_counter = 1u32;
+
+    // Build folder structure and insert parsed files
+    for parsed in &parsed_files {
+        insert_file_into_tree(&mut root, &parsed.relative_path, &parsed.nodes, &mut node_counter);
+    }
+
+    // Phase 3: LLM enrichment (if enabled) - async for I/O bound operations
+    if enrich && !parsed_files.is_empty() {
+        println!("{} Enriching with LLM summaries...", "✨".magenta());
+        let llm_client = llm::LlmClient::new(
+            config.openai_api_key.clone(),
+            config.openai_api_base.clone(),
+        );
+        let generator = generator::TreeGenerator::new(llm_client);
+
+        // Enrich all nodes in the tree
+        let mut nodes_vec = vec![root];
+        generator.enrich_tree(&mut nodes_vec, &config.default_model).await?;
+        root = nodes_vec.into_iter().next().unwrap();
+    }
+
+    // Phase 4: Save unified tree index
+    let index_dir = config_dir.join("indices");
+    std::fs::create_dir_all(&index_dir)?;
+
+    // Compute root hash from all file hashes
+    let root_hash = compute_tree_hash(&parsed_files);
+    let index_path = index_dir.join(format!("{}.json", root_hash));
+
+    // Use streaming write for large trees
+    let file = std::fs::File::create(&index_path)?;
+    let writer = std::io::BufWriter::new(file);
+    serde_json::to_writer_pretty(writer, &vec![root.clone()])?;
+
+    // Phase 5: Update manifest
+    let files_indexed = parsed_files.len();
+    let mut final_manifest = manifest;
+    for parsed in parsed_files {
+        final_manifest.files.insert(
+            parsed.relative_path,
+            manifest::FileMetadata {
+                hash: parsed.hash,
+                summary: None, // Summary is now in the tree
+            },
+        );
+    }
+
+    // Store the root tree reference
+    final_manifest.merkle_root = Some(manifest::MerkleNode::new(".".to_string(), root_hash));
+    final_manifest.save(&config_dir)?;
+
+    println!("{}", "✨ Indexing complete!".bold().green());
+    println!("   {} files indexed", files_indexed);
+    println!("   Tree saved to: {}", index_path.display());
+
+    Ok(())
+}
+
+/// Parse a file synchronously (for Rayon parallel execution)
+fn parse_file_sync(path: &Path) -> Result<Vec<tree::Node>> {
+    let extension = path.extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+
+    match extension {
+        "pdf" => {
+            let text = crate::parser::pdf::PdfParser::extract_text(path)?;
+            let mut root = tree::Node::new(
+                path.file_name().unwrap_or_default().to_string_lossy().into(),
+                "root".to_string()
+            );
+            root.text = Some(text);
+            Ok(vec![root])
+        }
+        "md" => {
+            let content = std::fs::read_to_string(path)?;
+            let tree = crate::parser::md::MarkdownParser::parse_to_tree(&content);
+            Ok(tree)
+        }
+        _ => anyhow::bail!("Unsupported file type: {}", extension),
+    }
+}
+
+/// Insert a file's nodes into the folder tree at the correct path
+fn insert_file_into_tree(
+    root: &mut tree::Node,
+    relative_path: &str,
+    file_nodes: &[tree::Node],
+    counter: &mut u32,
+) {
+    let parts: Vec<&str> = relative_path.split('/').collect();
+    let mut current = root;
+
+    // Navigate/create folder structure
+    for (i, part) in parts.iter().enumerate() {
+        let is_file = i == parts.len() - 1;
+
+        if is_file {
+            // Create file node with parsed content as children
+            *counter += 1;
+            let mut file_node = tree::Node::new_file(
+                part.to_string(),
+                relative_path.to_string(),
+                format!("{:04}", counter),
+            );
+
+            // Add parsed content as children
+            for node in file_nodes {
+                let mut child = node.clone();
+                *counter += 1;
+                child.node_id = format!("{:04}", counter);
+                renumber_children(&mut child, counter);
+                file_node.nodes.push(child);
+            }
+
+            current.nodes.push(file_node);
+        } else {
+            // Find or create folder node
+            let folder_path = parts[..=i].join("/");
+            let existing_idx = current.nodes.iter().position(|n| {
+                n.node_type == tree::NodeType::Folder && n.title == *part
+            });
+
+            if let Some(idx) = existing_idx {
+                current = &mut current.nodes[idx];
+            } else {
+                *counter += 1;
+                let folder_node = tree::Node::new_folder(
+                    part.to_string(),
+                    folder_path,
+                    format!("{:04}", counter),
+                );
+                current.nodes.push(folder_node);
+                let last_idx = current.nodes.len() - 1;
+                current = &mut current.nodes[last_idx];
             }
         }
     }
+}
 
-    pb.finish_with_message("✨ Indexing complete!");
+/// Renumber all children recursively
+fn renumber_children(node: &mut tree::Node, counter: &mut u32) {
+    for child in &mut node.nodes {
+        *counter += 1;
+        child.node_id = format!("{:04}", counter);
+        renumber_children(child, counter);
+    }
+}
 
-    let mut final_manifest = match Arc::try_unwrap(manifest) {
-        Ok(m) => m,
-        Err(arc) => (*arc).clone(),
-    };
-
-    final_manifest.files.extend(updates);
-    final_manifest.build_merkle_tree();
-    final_manifest.save(&config_dir)?;
-
-    Ok(())
+/// Compute a hash representing the entire tree
+fn compute_tree_hash(files: &[ParsedFile]) -> String {
+    use sha2::{Sha256, Digest};
+    let mut hasher = Sha256::new();
+    for f in files {
+        hasher.update(f.relative_path.as_bytes());
+        hasher.update(f.hash.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
 }

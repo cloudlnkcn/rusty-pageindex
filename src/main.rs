@@ -208,62 +208,96 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
 
     println!("{} Searching for: \"{}\"...", "🔍".blue(), query.bold().cyan());
 
-    // Optimization: Create a pseudo-tree of files to filter which indices to search
-    let mut file_nodes = Vec::new();
-    for (file_path, meta) in &manifest.files {
-        // If path filter is provided, skip files not in that path
-        if let Some(ref p) = path {
-            if !file_path.starts_with(&p.to_string_lossy().to_string()) {
-                continue;
-            }
-        }
-        
-        let mut node = tree::Node::new(file_path.clone(), meta.hash.clone());
-        node.summary = meta.summary.clone();
-        file_nodes.push(node);
+    // Load the unified tree from merkle_root
+    let merkle_root = manifest.merkle_root.as_ref()
+        .ok_or_else(|| anyhow::anyhow!("No index found. Run `index` first."))?;
+
+    let index_path = config_dir
+        .join("indices")
+        .join(format!("{}.json", merkle_root.hash));
+
+    if !index_path.exists() {
+        anyhow::bail!("Index file not found: {}. Run `index` to rebuild.", index_path.display());
     }
 
-    let relevant_files = generator
-        .search(&file_nodes, &query, &config.default_model)
+    let content = std::fs::read_to_string(&index_path)?;
+    let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
+
+    // If path filter provided, find the subtree at that path
+    let search_tree = if let Some(ref p) = path {
+        let path_str = p.to_string_lossy().to_string();
+        find_subtree(&tree, &path_str).unwrap_or_else(|| tree.clone())
+    } else {
+        tree
+    };
+
+    // Search through the unified tree
+    let matches = generator
+        .search(&search_tree, &query, &config.default_model)
         .await?;
 
-    if relevant_files.is_empty() {
-        println!("{}", "No relevant files found.".yellow());
+    if matches.is_empty() {
+        println!("{}", "No relevant content found.".yellow());
         return Ok(());
     }
 
-    println!("{} Relevant files found: {}", "📂".green(), relevant_files.len().to_string().bold());
+    println!("{} Relevant files found: {}", "📂".green(), matches.len().to_string().bold());
 
-    for file_node in relevant_files {
-        let index_path = config_dir
-            .join("indices")
-            .join(format!("{}.json", file_node.node_id));
-        if !index_path.exists() {
-            continue;
-        }
-
-        let content = std::fs::read_to_string(index_path)?;
-        let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
-
-        let matches = generator
-            .search(&tree, &query, &config.default_model)
-            .await?;
-        for m in matches {
-            println!(
-                "\n{} Found in [{}]: {}",
-                "📍".magenta(),
-                file_node.title.bold().cyan(),
-                m.title.bold()
-            );
-            if let Some(txt) = m.text {
-                println!("{}", "---".dimmed());
-                println!("{}", txt);
-                println!("{}", "---".dimmed());
-            }
+    for m in matches {
+        let file_path = m.path.as_deref().unwrap_or(&m.title);
+        println!(
+            "\n{} Found in [{}]: {}",
+            "📍".magenta(),
+            file_path.bold().cyan(),
+            m.title.bold()
+        );
+        if let Some(txt) = m.text {
+            println!("{}", "---".dimmed());
+            println!("{}", txt);
+            println!("{}", "---".dimmed());
         }
     }
 
     Ok(())
+}
+
+/// Find a subtree at the given path within the unified tree
+fn find_subtree(nodes: &[tree::Node], path: &str) -> Option<Vec<tree::Node>> {
+    for node in nodes {
+        // Check if this node matches the path prefix
+        if let Some(ref node_path) = node.path {
+            if node_path == path || path.starts_with(&format!("{}/", node_path)) {
+                if node_path == path {
+                    // Exact match - return this node's children (or the node itself if leaf)
+                    if node.nodes.is_empty() {
+                        return Some(vec![node.clone()]);
+                    }
+                    return Some(node.nodes.clone());
+                }
+                // Path is deeper - recurse into children
+                if let Some(found) = find_subtree(&node.nodes, path) {
+                    return Some(found);
+                }
+            }
+        }
+        // Also check by title for folder names
+        if node.title == path || path.starts_with(&format!("{}/", node.title)) {
+            if node.title == path {
+                if node.nodes.is_empty() {
+                    return Some(vec![node.clone()]);
+                }
+                return Some(node.nodes.clone());
+            }
+            if let Some(found) = find_subtree(&node.nodes, path) {
+                return Some(found);
+            }
+        }
+        // Recurse into children anyway to find nested matches
+        if let Some(found) = find_subtree(&node.nodes, path) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 async fn handle_completions(shell: Shell) -> Result<()> {

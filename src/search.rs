@@ -1,10 +1,21 @@
-use crate::tree::Node;
+use crate::tree::{Node, NodeType};
 use anyhow::Result;
 
 impl crate::generator::TreeGenerator {
     pub async fn search(&self, tree: &[Node], query: &str, model: &str) -> Result<Vec<Node>> {
         let mut relevant_nodes = Vec::new();
-        self.recursive_search(tree, query, model, &mut relevant_nodes).await?;
+
+        // Unwrap single-folder roots to start search at file level
+        let search_nodes = if tree.len() == 1
+            && tree[0].node_type == NodeType::Folder
+            && !tree[0].nodes.is_empty()
+        {
+            &tree[0].nodes
+        } else {
+            tree
+        };
+
+        self.recursive_search(search_nodes, query, model, &mut relevant_nodes).await?;
         Ok(relevant_nodes)
     }
 
@@ -16,7 +27,7 @@ impl crate::generator::TreeGenerator {
         results: &mut Vec<Node>,
     ) -> Result<()> {
         // Build numbered list for LLM - simpler format works better with small models
-        // Include text preview when no summary is available
+        // For folders, include child file names so LLM knows what's inside
         let level_summary: Vec<_> = nodes.iter()
             .enumerate()
             .map(|(i, n)| {
@@ -27,6 +38,14 @@ impl crate::generator::TreeGenerator {
                     let preview: String = text.chars().take(150).collect();
                     let preview = preview.replace('\n', " ");
                     format!("{}. {} - {}...", i + 1, n.title, preview)
+                } else if n.node_type == NodeType::Folder && !n.nodes.is_empty() {
+                    // For folders, list child names
+                    let child_names: Vec<_> = n.nodes.iter()
+                        .take(10)
+                        .map(|c| c.title.as_str())
+                        .collect();
+                    let suffix = if n.nodes.len() > 10 { "..." } else { "" };
+                    format!("{}. {} (contains: {}{})", i + 1, n.title, child_names.join(", "), suffix)
                 } else {
                     format!("{}. {}", i + 1, n.title)
                 }
