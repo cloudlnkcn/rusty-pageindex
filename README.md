@@ -4,33 +4,42 @@
 
 **RustyPageIndex** is a high-performance Rust implementation of the PageIndex pattern. It transforms complex documents into hierarchical "Table-of-Contents" (TOC) trees for vectorless, reasoning-based RAG.
 
-This project is inspired by and compatible with the concepts introduced by [VectifyAI/PageIndex](https://github.com/VectifyAI/PageIndex).
+This project is inspired by [VectifyAI/PageIndex](https://github.com/VectifyAI/PageIndex) but has diverged significantly with multi-repo support, parallel processing, and a unified tree architecture.
 
-## 🚀 Key Optimizations
+## 🚀 Key Features
 
-### 1. High-Performance Parsing
-- **Supported Formats**: Natively indexes **Markdown (`.md`)** and **PDF (`.pdf`)** files.
-- **Rust-Native Extractions**: Uses `pdf-extract` and `pulldown-cmark` for extremely fast, low-level access to document structures.
-- **Zero-Copy Logic**: Leverages Rust's ownership model to build the tree structure efficiently without unnecessary memory allocations.
-- **Async Processing**: Powered by `tokio`, allowing parallel LLM calls for node summarization and tree refinement.
+### Performance
+- **Parallel Indexing**: Uses Rayon for parallel file parsing (238 files in ~0.04s)
+- **Rust-Native Parsing**: `pdf-extract` and `pulldown-cmark` for fast document processing
+- **Incremental Updates**: Hash-based caching skips unchanged files
 
-### 2. OpenAI Compatible & Flexible
-- **Custom Base URL**: Fully supports OpenAI-compatible APIs (e.g., LocalAI, vLLM, Ollama) by allowing custom `OPENAI_API_BASE` configuration.
-- **Async SDK**: Built on top of the `async-openai` crate for reliable, async-first LLM interactions.
+### Multi-Repository Support
+- **Index multiple repos**: Each indexed folder is tracked separately
+- **Query across all**: Search spans all indexed repositories by default
+- **Manage indices**: List, filter, and clean up indices easily
 
-### 3. LLM-Powered Enrichment
-Optionally enhance your index with AI-generated summaries:
+### Unified Tree Architecture
+- **Folder → File → Section** hierarchy preserves document structure
+- **Single tree per repo**: Efficient storage and navigation
+- **Smart search**: Auto-unwraps folder roots for better LLM context
 
-- **Node Summarization**: Use `--enrich` to generate concise summaries for each section
-- **Improved Search**: Summaries help the LLM find relevant content more accurately
-- **Incremental Updates**: Only new or changed files are re-processed (hash-based caching)
+---
+
+## 🔄 Divergence from Original PageIndex
+
+| Feature | Original PageIndex | RustyPageIndex |
+|---------|-------------------|----------------|
+| Language | Python | Rust |
+| Indexing | Per-file indices | Unified folder tree |
+| Multi-repo | Not supported | Full support with `list`/`clean` |
+| Parallelism | Sequential | Rayon parallel processing |
+| Storage | Cloud-based (MCP) | Local filesystem |
+| Tree Structure | Flat sections | Folder → File → Section hierarchy |
+| Headerless Markdown | Empty tree | Auto-creates "Document" node |
 
 ---
 
 ## 🛠️ Getting Started
-
-### Prerequisites
-- [Rust](https://www.rust-lang.org/) (Cargo)
 
 ### Installation
 
@@ -50,74 +59,78 @@ cargo install rusty-page-indexer
 ```
 
 ### 🧙 Use as an Agent Skill
-RustyPageIndex provides a standard Vercel Skill for AI coding assistants (like Cursor, Windsurf, or Claude Code).
-
-**Installation:**
 ```bash
 npx skills add https://github.com/Algiras/rusty-pageindex --skill rusty-page-indexer
 ```
 
-This skill gives your agent the ability to:
-- **Install & Configure** the indexer automatically.
-- **Index** your local codebase with LLM-enriched summaries.
-- **Reason** over your project structure using semantic search.
+### 🔑 Authentication
 
-**Build from Source:**
 ```bash
-git clone https://github.com/Algiras/rusty-pageindex
-cd rusty-pageindex
-cargo build --release
-```
-
-### 🔑 Authentication & Setup
-
-Before indexing, you need to set your API credentials. This configuration is stored persistently in `~/.rusty-page-indexer/`.
-
-**For OpenAI:**
-```bash
+# For OpenAI
 rusty-page-indexer auth --api-key "your-key-here"
-```
 
-**For Ollama (Local LLM):**
-Ollama provides an OpenAI-compatible API at port 11434.
-```bash
-# 1. Ensure Ollama is running
-# 2. Set the base URL and specify a local model (e.g., llama3)
-rusty-page-indexer auth --api-key "ollama" --api-base "http://localhost:11434/v1" --model "llama3"
+# For Ollama (local LLM)
+rusty-page-indexer auth --api-key "ollama" --api-base "http://localhost:11434/v1" --model "llama3.2"
 ```
 
 ---
 
 ## 🌲 Usage
 
-### 1. Indexing Documents
-Index a single file or an entire directory of PDFs and Markdown files.
+### Indexing Documents
 ```bash
-# Basic index (fast, no LLM calls)
-rusty-page-indexer index ./documents
+# Index a repository
+rusty-page-indexer index ./my-project
 
-# Index with LLM enrichment (generates summaries for better search)
-rusty-page-indexer index ./documents --enrich
+# Index with LLM-generated summaries
+rusty-page-indexer index ./my-project --enrich
 
 # Force re-index (ignores cache)
-rusty-page-indexer index ./documents --force
+rusty-page-indexer index ./my-project --force
 
 # Preview what would be indexed
-rusty-page-indexer index ./documents --dry-run
+rusty-page-indexer index ./my-project --dry-run
 ```
 
-### 2. Querying the Index
-Search across your indexed documents using natural language.
+### Managing Multiple Repositories
 ```bash
-# Search all indexed files
-rusty-page-indexer query "how does error handling work"
+# Index multiple repos
+rusty-page-indexer index ./repo-a
+rusty-page-indexer index ./repo-b
 
-# Search within a specific path
-rusty-page-indexer query "authentication flow" --path ./docs/security
+# List all indexed repositories
+rusty-page-indexer list
+
+# Example output:
+# 📋 Indexed Repositories
+# ────────────────────────────────────────────────────────────
+#   📁 repo-a (125.3 KB)
+#      /Users/you/projects/repo-a
+#   📁 repo-b (89.7 KB)
+#      /Users/you/projects/repo-b
+# ────────────────────────────────────────────────────────────
+# Total: 2 indices
 ```
 
-### 3. Status Information
-Check your current configuration and storage paths.
+### Querying
+```bash
+# Search across ALL indexed repositories
+rusty-page-indexer query "how does authentication work"
+
+# Search within a specific repository
+rusty-page-indexer query "kafka messaging" --path repo-a
+```
+
+### Cleanup
+```bash
+# Remove a specific index
+rusty-page-indexer clean repo-a
+
+# Remove all indices
+rusty-page-indexer clean --all
+```
+
+### Status Information
 ```bash
 rusty-page-indexer info
 ```
@@ -126,63 +139,52 @@ rusty-page-indexer info
 
 ## 🤖 Model Compatibility
 
-RustyPageIndex uses LLMs for reasoning-based search. The search quality depends on the model's ability to follow instructions and match queries to document sections.
-
-### Tested Models
-
 | Model | Size | Works | Notes |
 |-------|------|-------|-------|
 | `gemma3:1b` | 1B | ✅ | Minimum recommended for local use |
 | `llama3.2:latest` | 3B | ✅ | Good balance of speed and accuracy |
 | `qwen2.5:7b` | 7B | ✅ | Reliable, slightly conservative |
 | `llama3.1:latest` | 8B | ✅ | Excellent accuracy |
-| `gemma3:12b` | 12B | ✅ | Best local accuracy |
 | `gpt-4o` | - | ✅ | Best overall (requires API key) |
 | `qwen2.5:0.5b` | 0.5B | ❌ | Too small, unreliable responses |
 | `tinyllama:1.1b` | 1.1B | ❌ | Doesn't follow output format |
 
-### Recommendations
-
-- **Local/Ollama**: Use `gemma3:1b` for speed or `llama3.2` for better accuracy
-- **API**: Use `gpt-4o` or `claude-3-sonnet` for best results
-- **Enrichment**: Use `--enrich` flag during indexing to generate summaries, which significantly improves search quality
-
-```bash
-# Recommended local setup
-rusty-page-indexer auth --api-key "ollama" --api-base "http://localhost:11434/v1" --model "llama3.2"
-
-# Index with enrichment for better search
-rusty-page-indexer index ./documents --enrich
-```
+**Recommendation**: Use `--enrich` during indexing for significantly better search quality.
 
 ---
 
-## 🔍 Why Vectorless?
-Traditional RAG relies on "vibe-based" similarity search which often loses the logical flow of professional documents. RustyPageIndex preserves the **document hierarchy**, allowing LLMs to reason like humans:
-1. **Explore** the TOC.
-2. **Select** the relevant section.
-3. **Reason** over the context.
+## 🔍 How Search Works
 
-### How Search Works
+1. **Repository Selection**: Query matches against all indexed repos (or filtered by `--path`)
+2. **Tree Navigation**: LLM navigates the Folder → File → Section hierarchy
+3. **Content Retrieval**: Matching leaf nodes return full text content
 
-1. **File-Level Search**: The LLM reviews all indexed files and selects those likely to contain the answer based on filename and summary
-2. **Tree Navigation**: For each selected file, the LLM navigates the document's hierarchical tree structure
-3. **Content Retrieval**: Leaf nodes matching the query are returned with their full text content
+The unified tree structure allows the LLM to see file names within folders, making navigation more accurate than flat file lists.
 
-This two-stage approach efficiently searches large document collections without loading everything into context.
+---
+
+## 📁 Storage Structure
+
+```
+~/.rusty-page-indexer/
+├── config.toml           # API credentials and settings
+├── manifest.json         # Index registry with all repos
+└── indices/
+    ├── {hash-a}.json     # Unified tree for repo-a
+    └── {hash-b}.json     # Unified tree for repo-b
+```
 
 ---
 
 ## 📁 Supported Document Types
 
 ### Markdown (`.md`)
-- Parses heading structure (`#`, `##`, `###`, etc.) into a hierarchical tree
-- Content under each heading becomes a searchable node
-- **Headerless files**: Automatically creates a single "Document" node with full content
+- Parses heading structure (`#`, `##`, `###`) into hierarchical tree
+- Headerless files auto-create a "Document" node with full content
 
 ### PDF (`.pdf`)
-- Extracts text content using `pdf-extract`
-- Creates a single root node with the full document text
+- Extracts text using `pdf-extract`
+- Creates single root node with document text
 - Works best with text-based PDFs (not scanned images)
 
 ---
