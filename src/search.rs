@@ -15,35 +15,50 @@ impl crate::generator::TreeGenerator {
         model: &str,
         results: &mut Vec<Node>,
     ) -> Result<()> {
-        // Build a breadcrumb or summary of current level for LLM
+        // Build numbered list for LLM - simpler format works better with small models
+        // Include text preview when no summary is available
         let level_summary: Vec<_> = nodes.iter()
-            .map(|n| format!("ID: {}, Title: {}, Summary: {:?}", n.node_id, n.title, n.summary))
+            .enumerate()
+            .map(|(i, n)| {
+                if let Some(ref summary) = n.summary {
+                    format!("{}. {} - {}", i + 1, n.title, summary)
+                } else if let Some(ref text) = n.text {
+                    // Use first 150 chars of text as preview
+                    let preview: String = text.chars().take(150).collect();
+                    let preview = preview.replace('\n', " ");
+                    format!("{}. {} - {}...", i + 1, n.title, preview)
+                } else {
+                    format!("{}. {}", i + 1, n.title)
+                }
+            })
             .collect();
-        
+
         let prompt = format!(
-            "Query: {}\n\n\
-            I will provide several document sections. You MUST choose which ones are most likely to contain the answer.\n\n\
-            Sections:\n{}\n\n\
-            REPLY ONLY with a comma-separated list of IDs (e.g., 0001, 0003) or 'NONE'. \
-            Do not provide any explanation.",
+            "Task: Find items that match the query by name or content.\n\n\
+            Query: {}\n\n\
+            Items:\n{}\n\n\
+            Which items match? Reply with numbers only (e.g., 1, 3) or NONE.",
             query, level_summary.join("\n")
         );
 
         let response: String = self.llm.query(model, prompt).await?;
-        let selected_ids: Vec<&str> = response.split(',')
-            .map(|s: &str| s.trim())
-            .filter(|s: &&str| !s.is_empty() && *s != "NONE")
+
+        // Parse response - extract numbers from the response
+        let selected_indices: Vec<usize> = response
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|s| s.trim().parse::<usize>().ok())
+            .filter(|&i| i >= 1 && i <= nodes.len())
+            .map(|i| i - 1) // Convert to 0-indexed
             .collect();
 
-        for node in nodes {
-            if selected_ids.contains(&node.node_id.as_str()) {
-                if node.nodes.is_empty() {
-                    // It's a leaf, add to final results
-                    results.push(node.clone());
-                } else {
-                    // Dive deeper
-                    Box::pin(self.recursive_search(&node.nodes, query, model, results)).await?;
-                }
+        for idx in selected_indices {
+            let node = &nodes[idx];
+            if node.nodes.is_empty() {
+                // It's a leaf, add to final results
+                results.push(node.clone());
+            } else {
+                // Dive deeper
+                Box::pin(self.recursive_search(&node.nodes, query, model, results)).await?;
             }
         }
 

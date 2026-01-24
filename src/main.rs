@@ -213,7 +213,7 @@ async fn handle_query(query: String, path: Option<PathBuf>, config: config::Conf
     for (file_path, meta) in &manifest.files {
         // If path filter is provided, skip files not in that path
         if let Some(ref p) = path {
-            if !file_path.contains(&p.to_string_lossy().to_string()) {
+            if !file_path.starts_with(&p.to_string_lossy().to_string()) {
                 continue;
             }
         }

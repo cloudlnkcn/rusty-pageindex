@@ -68,7 +68,15 @@ impl MarkdownParser {
                 root_nodes.push(finished_node);
             }
         }
-        
+
+        // Fallback for headerless markdown: create single root node with entire content
+        // This aligns with PDF handling which also creates a single root node
+        if root_nodes.is_empty() && !content.trim().is_empty() {
+            let mut node = Node::new("Document".to_string(), "0001".to_string());
+            node.text = Some(content.to_string());
+            root_nodes.push(node);
+        }
+
         let mut root_nodes = root_nodes;
         Self::thinning(&mut root_nodes, 1000); // Default threshold
         root_nodes

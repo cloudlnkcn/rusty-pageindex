@@ -92,20 +92,69 @@ rusty-page-indexer auth --api-key "ollama" --api-base "http://localhost:11434/v1
 
 ## 🌲 Usage
 
-### 1. Indexing a Document
+### 1. Indexing Documents
 Index a single file or an entire directory of PDFs and Markdown files.
 ```bash
-# Basic index
+# Basic index (fast, no LLM calls)
 rusty-page-indexer index ./documents
 
-# Index with LLM enrichment (summaries)
+# Index with LLM enrichment (generates summaries for better search)
 rusty-page-indexer index ./documents --enrich
+
+# Force re-index (ignores cache)
+rusty-page-indexer index ./documents --force
+
+# Preview what would be indexed
+rusty-page-indexer index ./documents --dry-run
 ```
 
-### 2. Status Information
+### 2. Querying the Index
+Search across your indexed documents using natural language.
+```bash
+# Search all indexed files
+rusty-page-indexer query "how does error handling work"
+
+# Search within a specific path
+rusty-page-indexer query "authentication flow" --path ./docs/security
+```
+
+### 3. Status Information
 Check your current configuration and storage paths.
 ```bash
 rusty-page-indexer info
+```
+
+---
+
+## 🤖 Model Compatibility
+
+RustyPageIndex uses LLMs for reasoning-based search. The search quality depends on the model's ability to follow instructions and match queries to document sections.
+
+### Tested Models
+
+| Model | Size | Works | Notes |
+|-------|------|-------|-------|
+| `gemma3:1b` | 1B | ✅ | Minimum recommended for local use |
+| `llama3.2:latest` | 3B | ✅ | Good balance of speed and accuracy |
+| `qwen2.5:7b` | 7B | ✅ | Reliable, slightly conservative |
+| `llama3.1:latest` | 8B | ✅ | Excellent accuracy |
+| `gemma3:12b` | 12B | ✅ | Best local accuracy |
+| `gpt-4o` | - | ✅ | Best overall (requires API key) |
+| `qwen2.5:0.5b` | 0.5B | ❌ | Too small, unreliable responses |
+| `tinyllama:1.1b` | 1.1B | ❌ | Doesn't follow output format |
+
+### Recommendations
+
+- **Local/Ollama**: Use `gemma3:1b` for speed or `llama3.2` for better accuracy
+- **API**: Use `gpt-4o` or `claude-3-sonnet` for best results
+- **Enrichment**: Use `--enrich` flag during indexing to generate summaries, which significantly improves search quality
+
+```bash
+# Recommended local setup
+rusty-page-indexer auth --api-key "ollama" --api-base "http://localhost:11434/v1" --model "llama3.2"
+
+# Index with enrichment for better search
+rusty-page-indexer index ./documents --enrich
 ```
 
 ---
@@ -115,6 +164,30 @@ Traditional RAG relies on "vibe-based" similarity search which often loses the l
 1. **Explore** the TOC.
 2. **Select** the relevant section.
 3. **Reason** over the context.
+
+### How Search Works
+
+1. **File-Level Search**: The LLM reviews all indexed files and selects those likely to contain the answer based on filename and summary
+2. **Tree Navigation**: For each selected file, the LLM navigates the document's hierarchical tree structure
+3. **Content Retrieval**: Leaf nodes matching the query are returned with their full text content
+
+This two-stage approach efficiently searches large document collections without loading everything into context.
+
+---
+
+## 📁 Supported Document Types
+
+### Markdown (`.md`)
+- Parses heading structure (`#`, `##`, `###`, etc.) into a hierarchical tree
+- Content under each heading becomes a searchable node
+- **Headerless files**: Automatically creates a single "Document" node with full content
+
+### PDF (`.pdf`)
+- Extracts text content using `pdf-extract`
+- Creates a single root node with the full document text
+- Works best with text-based PDFs (not scanned images)
+
+---
 
 ## 📄 License
 MIT
