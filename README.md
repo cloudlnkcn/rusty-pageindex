@@ -58,6 +58,13 @@ irm https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.ps1 |
 cargo install rusty-page-indexer
 ```
 
+**Self-Install (binary + agent skill, no network):** once the binary is on your machine, install both the CLI to `~/.local/bin` and the bundled `rusty-page-indexer` agent skill to `~/.agents/skills/` in one step. This replaces the separate `npx skills add` step.
+```bash
+rusty-page-indexer self-install           # binary + skill
+rusty-page-indexer self-install --force   # reinstall even if up to date
+rusty-page-indexer self-install --no-skill # binary only
+```
+
 ### 🧙 Use as an Agent Skill
 ```bash
 npx skills add https://github.com/Algiras/rusty-pageindex --skill rusty-page-indexer
@@ -230,6 +237,23 @@ The unified tree structure allows the LLM to see file names within folders, maki
 - Extracts text using `pdf-extract`
 - Creates single root node with document text
 - Works best with text-based PDFs (not scanned images)
+
+### DOCX (`.docx`)
+- Parses Microsoft Word documents directly (no external tools needed)
+- Recognizes heading styles (`Heading 1`, `Heading 2`, ... and localised names
+  like `标题 1`, `Titre 1`) plus `outlineLvl`, producing a real
+  Folder → File → Section hierarchy — same as Markdown
+- Documents without heading styles fall back to a single root node with full text
+
+### ODT (`.odt`)
+- Parses LibreOffice / OpenOffice Writer documents (`content.xml`)
+- Maps `text:h` outline levels to a hierarchical section tree
+- Same fallback behaviour as DOCX for heading-less files
+
+### Legacy DOC (`.doc`)
+- Binary Word 97–2003 format is not fully supported (no dependency-light Rust parser)
+- Best-effort text extraction is attempted; files using the CFB binary container
+  emit a clear warning recommending conversion to `.docx`
 
 ---
 

@@ -6,8 +6,8 @@ use dialoguer::{Password, theme::ColorfulTheme};
 use std::path::PathBuf;
 
 // Import from the library crate
-use rusty_page_indexer::{config, generator, indexer, llm, manifest, tree};
-use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+use rusty_page_indexer::{config, generator, indexer, install, llm, manifest, tree};
+use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -107,6 +107,15 @@ enum Commands {
         #[arg(short, long)]
         verbose: bool,
     },
+    /// 🔧 Install this binary to PATH and the rusty-page-indexer agent skill
+    SelfInstall {
+        /// Reinstall even if the files are already up to date
+        #[arg(short, long)]
+        force: bool,
+        /// Install only the binary, skip the agent skill
+        #[arg(long)]
+        no_skill: bool,
+    },
 }
 
 #[tokio::main]
@@ -120,21 +129,31 @@ async fn main() -> Result<()> {
     // Initialize logging
     let config_dir = config::get_config_dir();
     std::fs::create_dir_all(&config_dir)?;
-    
+
     // Internal persistent log
     let log_file = std::fs::File::create(config_dir.join("debug.log"))?;
-    
-    let level = if cli.debug || cli.verbose { tracing::Level::DEBUG } else { tracing::Level::INFO };
-    
+
+    let level = if cli.debug || cli.verbose {
+        tracing::Level::DEBUG
+    } else {
+        tracing::Level::INFO
+    };
+
     let registry = tracing_subscriber::registry()
         .with(EnvFilter::from_default_env().add_directive(level.into()))
-        .with(fmt::layer().with_writer(std::io::stderr).with_ansi(!cli.no_color))
+        .with(
+            fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_ansi(!cli.no_color),
+        )
         .with(fmt::layer().with_writer(log_file).with_ansi(false));
 
     // If --debug is set, also create a local report file for the user to share
     if cli.debug {
         let report_file = std::fs::File::create("rusty-page-indexer-report.log")?;
-        registry.with(fmt::layer().with_writer(report_file).with_ansi(false)).init();
+        registry
+            .with(fmt::layer().with_writer(report_file).with_ansi(false))
+            .init();
         tracing::info!("Debug mode enabled. Recording report to: rusty-page-indexer-report.log");
     } else {
         registry.init();
@@ -165,6 +184,7 @@ async fn main() -> Result<()> {
         Commands::Clean { target, all } => handle_clean(target, all).await?,
         Commands::Completions { shell } => handle_completions(shell).await?,
         Commands::Version { verbose } => handle_version(verbose).await?,
+        Commands::SelfInstall { force, no_skill } => handle_self_install(force, no_skill).await?,
     }
 
     Ok(())
@@ -346,7 +366,7 @@ async fn handle_query(
             let index_path = config_dir
                 .join("indices")
                 .join(format!("{}.json", entry.hash));
-            
+
             if !index_path.exists() {
                 return Ok::<Option<(String, Vec<tree::Node>)>, anyhow::Error>(None);
             }
@@ -354,7 +374,7 @@ async fn handle_query(
             let content = std::fs::read_to_string(&index_path)?;
             let tree: Vec<tree::Node> = serde_json::from_str(&content)?;
             let matches = generator.search(&tree, &query, &model).await?;
-            
+
             Ok(Some((entry.name, matches)))
         });
     }
@@ -640,13 +660,106 @@ fn print_completions<G: Generator>(generator: G, cmd: &mut Command, name: String
 async fn handle_version(verbose: bool) -> Result<()> {
     println!("{} {}", "🏷️".green(), "RustyPageIndex".bold());
     println!("Version:  {}", env!("CARGO_PKG_VERSION").cyan());
-    
+
     if verbose {
-        println!("Author:   {}", "Algimantas Krasuaskas");
-        println!("License:  {}", "MIT");
-        println!("GitHub:   {}", "https://github.com/Algiras/rusty-pageindex".blue());
-        println!("About:    {}", "A high-performance, reasoning-based RAG indexer Ported to Rust from VectifyAI/PageIndex.");
+        println!("Author:   Algimantas Krasuaskas");
+        println!("License:  MIT");
+        println!(
+            "GitHub:   {}",
+            "https://github.com/Algiras/rusty-pageindex".blue()
+        );
+        println!(
+            "About:    A high-performance, reasoning-based RAG indexer Ported to Rust from VectifyAI/PageIndex."
+        );
     }
-    
+
+    Ok(())
+}
+
+async fn handle_self_install(force: bool, no_skill: bool) -> Result<()> {
+    let paths = install::resolve_install_paths()?;
+
+    println!("{}", "🔧 RustyPageIndex Self-Install".bold().blue());
+    println!("{}", "────────────────────────────".blue());
+    println!(
+        "  {} Binary:  {}",
+        "📦".green(),
+        paths.bin_path.display().to_string().bold()
+    );
+    if !no_skill {
+        println!(
+            "  {} Skill:   {}",
+            "🧩".green(),
+            paths.skill_path.display().to_string().bold()
+        );
+    }
+    println!();
+
+    // --- Binary ---
+    let bin_changed = if force {
+        // On --force, blow away any existing copy so install_binary can't treat
+        // it as already-up-to-date.
+        let _ = std::fs::remove_file(&paths.bin_path);
+        install::install_binary(&paths.bin_path)
+    } else {
+        install::install_binary(&paths.bin_path)
+    }
+    .context("Failed to install binary")?;
+
+    if bin_changed {
+        println!(
+            "{} Installed binary to {}",
+            "✅".green(),
+            paths.bin_path.display().to_string().bold()
+        );
+    } else {
+        println!(
+            "{} Binary already up to date at {}",
+            "✓".green(),
+            paths.bin_path.display().to_string().dimmed()
+        );
+    }
+
+    // --- Skill ---
+    if !no_skill {
+        let skill_changed =
+            install::install_skill(&paths.skill_dir).context("Failed to install agent skill")?;
+        if skill_changed {
+            println!(
+                "{} Installed agent skill to {}",
+                "✅".green(),
+                paths.skill_path.display().to_string().bold()
+            );
+        } else {
+            println!(
+                "{} Skill already up to date at {}",
+                "✓".green(),
+                paths.skill_path.display().to_string().dimmed()
+            );
+        }
+    }
+
+    // --- PATH warning (mirrors install.sh, never edits shell rc) ---
+    if !install::is_on_path(&paths.bin_dir) {
+        println!();
+        println!(
+            "{} {} is not on your PATH.",
+            "⚠️".yellow(),
+            paths.bin_dir.display().to_string().bold()
+        );
+        println!("Add it to your shell config:");
+        println!(
+            "    {}",
+            format!("export PATH=\"{}:$PATH\"", paths.bin_dir.display()).cyan()
+        );
+    }
+
+    println!();
+    println!(
+        "{} Done! Try running: {}",
+        "🎉".green(),
+        "rusty-page-indexer --help".bold()
+    );
+
     Ok(())
 }

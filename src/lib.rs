@@ -1,6 +1,7 @@
 pub mod config;
 pub mod generator;
 pub mod indexer;
+pub mod install;
 pub mod llm;
 pub mod manifest;
 pub mod parser;

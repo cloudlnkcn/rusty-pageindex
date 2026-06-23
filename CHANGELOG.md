@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **DOCX indexing**: Native Microsoft Word (`.docx`) parsing with no external tools. Heading styles (`Heading 1/2/...`, including localised names like `标题 1`, `Titre 1`) and `outlineLvl` produce a real Folder → File → Section hierarchy; heading-less documents fall back to a single root node.
+- **ODT indexing**: LibreOffice / OpenOffice Writer (`.odt`) documents are parsed from `content.xml`, with `text:h` outline levels mapped to the same hierarchical tree.
+- **Legacy `.doc` handling**: Binary Word 97–2003 files get a best-effort text extraction; CFB-container files emit a clear warning recommending conversion to `.docx` instead of being silently skipped.
+- **Shared paragraph→tree builder** (`src/parser/common.rs`) so structured-document formats share one hierarchy builder.
+- **Self-install subcommand**: `rusty-page-indexer self-install` installs the binary to `~/.local/bin` and the bundled agent skill to `~/.agents/skills/` in one step — no network required (the `SKILL.md` is embedded at build time). Flags: `--force`, `--no-skill`.
+- New `quick-xml` and `zip` dependencies; `docx` added to crate keywords.
+
 ## [0.5.5] - 2026-01-24
 
 ### Fixed
@@ -98,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell completions
 - Cross-platform install scripts
 
+[Unreleased]: https://github.com/Algiras/rusty-pageindex/compare/v0.5.5...HEAD
 [0.5.5]: https://github.com/Algiras/rusty-pageindex/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/Algiras/rusty-pageindex/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/Algiras/rusty-pageindex/compare/v0.5.2...v0.5.3

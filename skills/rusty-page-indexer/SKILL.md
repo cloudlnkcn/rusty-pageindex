@@ -1,7 +1,7 @@
 ---
 name: rusty-page-indexer
-description: High-performance semantic indexing and retrieval of local PDF and Markdown files with multi-repo support.
-version: 0.5.0
+description: High-performance semantic indexing and retrieval of local PDF, Markdown, DOCX, and ODT files with multi-repo support.
+version: 0.6.0
 author: Algiras
 license: MIT
 ---
@@ -22,14 +22,28 @@ Standard RAG often slices documents into arbitrary chunks, losing context. `rust
 - **Cross-repo search**: Query across all indexed repositories
 - **Parallel processing**: Fast indexing with Rayon
 - **Unified tree structure**: Folder -> File -> Section hierarchy
+- **Multi-format support**: PDF, Markdown, DOCX, ODT (plus best-effort legacy .doc)
 - **Model flexibility**: Works with OpenAI, Ollama, and OpenAI-compatible APIs
 
 ## Commands
 
 ### 1. Install Tool
-Install the `rusty-page-indexer` binary (Linux/macOS).
+
+**Self-install (recommended):** if you already have the binary (e.g. via `cargo install`), install both the binary to PATH and this agent skill in one step — no network needed:
 
 ```bash
+rusty-page-indexer self-install
+```
+
+Flags: `--force` (reinstall even if up to date), `--no-skill` (binary only).
+
+**Other install methods:**
+
+```bash
+# Via Cargo
+cargo install rusty-page-indexer
+
+# Via the install script (Linux/macOS, downloads a pre-built binary)
 curl -fsSL https://raw.githubusercontent.com/Algiras/rusty-pageindex/main/install.sh | bash
 ```
 
@@ -55,7 +69,7 @@ rusty-page-indexer auth --api-key "your-key" --api-base "https://api.together.xy
 ```
 
 ### 3. Index Documents
-Recursively index a directory of documents (`.md`, `.pdf`).
+Recursively index a directory of documents (`.md`, `.pdf`, `.docx`, `.odt`; legacy `.doc` best-effort).
 
 ```bash
 # Fast index (no LLM calls, instant)

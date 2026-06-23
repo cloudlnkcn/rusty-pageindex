@@ -22,8 +22,8 @@ impl LlmClient {
         }
 
         let client = Client::with_config(config);
-        Self { 
-            client, 
+        Self {
+            client,
             base_url,
             semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(10)), // Limit to 10 concurrent requests
         }

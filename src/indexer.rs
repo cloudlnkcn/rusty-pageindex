@@ -29,7 +29,7 @@ pub async fn run_index(
         .filter_map(|e| e.ok())
         .filter(|e| {
             let ext = e.path().extension().and_then(|s| s.to_str()).unwrap_or("");
-            ext == "pdf" || ext == "md"
+            matches!(ext, "pdf" | "md" | "docx" | "odt" | "doc")
         })
         .map(|e| e.path().to_path_buf())
         .collect();
@@ -150,7 +150,7 @@ pub async fn run_index(
     if enrich && !parsed_files.is_empty() {
         tracing::info!("Starting LLM enrichment for tree: {}", root_name);
         let total_nodes = root.count_nodes();
-        
+
         let epb = ProgressBar::new(total_nodes as u64);
         epb.set_style(
             ProgressStyle::default_bar()
@@ -245,6 +245,9 @@ fn parse_file_sync(path: &Path) -> Result<Vec<tree::Node>> {
             let tree = crate::parser::md::MarkdownParser::parse_to_tree(&content);
             Ok(tree)
         }
+        "docx" => crate::parser::docx::DocxParser::parse_to_tree(path),
+        "odt" => crate::parser::odt::OdtParser::parse_to_tree(path),
+        "doc" => crate::parser::doc::DocParser::parse_to_tree(path),
         _ => anyhow::bail!("Unsupported file type: {}", extension),
     }
 }

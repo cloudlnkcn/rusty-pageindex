@@ -59,10 +59,10 @@ impl TreeGenerator {
                 if !node.nodes.is_empty() {
                     Box::pin(self.enrich_tree(&mut node.nodes, model, pb)).await?;
                 }
-                
+
                 // 2. Summarize this node
                 self.summarize_node(node, model).await?;
-                
+
                 if let Some(p) = pb {
                     p.inc(1);
                 }
@@ -82,7 +82,7 @@ impl TreeGenerator {
     async fn summarize_node(&self, node: &mut Node, model: &str) -> Result<()> {
         let span = tracing::info_span!("summarize_node", title = %node.title, id = %node.node_id);
         let _enter = span.enter();
-        
+
         if let Some(ref text) = node.text {
             tracing::debug!("Summarizing leaf node with text ({} chars)", text.len());
             let prompt = format!(
