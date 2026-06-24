@@ -109,17 +109,16 @@ struct SearchAnswer {
 /// `response_format`, or the model added prose), falls back to scanning the
 /// raw text for numbers — the original parser behaviour.
 fn parse_selection(response: &str, len: usize) -> Vec<usize> {
-    // Strip reasoning-model <think>...</think> blocks first so they don't
-    // break JSON parsing and don't confuse the numeric scanner.
-    let cleaned = crate::llm::strip_thoughts(response);
-    let from_json: Option<Vec<usize>> = serde_json::from_str::<SearchAnswer>(cleaned.trim())
+    // Note: reasoning-model <think>...</think> blocks are already stripped at
+    // the LlmClient::query() exit point, so `response` here is clean.
+    let from_json: Option<Vec<usize>> = serde_json::from_str::<SearchAnswer>(response.trim())
         .ok()
         .map(|a| a.items);
 
     let raw_numbers = match from_json {
         Some(items) if !items.is_empty() => items,
         // Either JSON parsed to empty, or JSON failed -> scan text.
-        _ => scan_numbers(&cleaned),
+        _ => scan_numbers(response),
     };
 
     raw_numbers
@@ -180,19 +179,23 @@ mod tests {
     }
 
     #[test]
-    fn parse_selection_strips_think_block_then_parses_json() {
+    fn parse_selection_handles_think_block_via_query_strip() {
         // Reasoning model emits chain-of-thought before the JSON answer.
+        // Stripping happens at LlmClient::query() exit; mirror it here.
         let raw = "<think>Query is about auth. Items 2 and 4 mention tokens/login. \
                    So answer is 2,4.</think>{\"items\": [2, 4]}";
-        let got = parse_selection(raw, 5);
+        let cleaned = crate::llm::strip_thoughts(raw);
+        let got = parse_selection(&cleaned, 5);
         assert_eq!(got, vec![1, 3]); // 0-based
     }
 
     #[test]
     fn parse_selection_think_block_then_prose_falls_back_to_scan() {
         // Reasoning model + endpoint that ignored response_format -> prose.
+        // After query() strips <think>, the prose remains for numeric scan.
         let raw = "<think>items 1 and 3 match</think>The answer is 1, 3.";
-        let got = parse_selection(raw, 5);
+        let cleaned = crate::llm::strip_thoughts(raw);
+        let got = parse_selection(&cleaned, 5);
         assert_eq!(got, vec![0, 2]);
     }
 }

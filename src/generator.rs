@@ -154,12 +154,11 @@ struct SummaryAnswer {
 /// Parse a summary out of the model's JSON reply. Returns None on any parse
 /// failure so the caller can fall back to the raw text.
 ///
-/// Reasoning-model `<think>...</think>` blocks are stripped first so they
-/// don't break JSON parsing (and don't leak into the stored summary on the
-/// fallback path).
+/// Note: reasoning-model `<think>...</think>` blocks are already stripped at
+/// the `LlmClient::query()` exit point, so the input here is clean. We do not
+/// strip again to keep this parser focused purely on JSON.
 fn parse_summary(raw: &str) -> Option<String> {
-    let cleaned = crate::llm::strip_thoughts(raw);
-    let parsed: SummaryAnswer = serde_json::from_str(cleaned.trim()).ok()?;
+    let parsed: SummaryAnswer = serde_json::from_str(raw.trim()).ok()?;
     let trimmed = parsed.summary.trim();
     if trimmed.is_empty() {
         None
@@ -199,15 +198,16 @@ mod tests {
     }
 
     #[test]
-    fn parse_summary_strips_think_block() {
+    fn parse_summary_handles_think_block_via_query_strip() {
         // Reasoning model (VibeThinker / Qwen3 / DeepSeek-R1) wraps the answer
-        // in <think>...</think>. Without stripping, JSON parse fails and the
-        // raw block would leak into the stored summary.
+        // in <think>...</think>. Stripping now happens at the LlmClient::query()
+        // exit point, so we mirror that pipeline here: strip first, then parse.
         let raw = "<think>The user wants a summary of the auth section. \
                    Key points: bearer token, oauth, 3600s expiry, refresh, rate limit. \
                    I'll write one sentence.</think>\
                    {\"summary\": \"Auth uses Bearer tokens via OAuth, expiring after 3600s, with refresh and 1000 req/min limit.\"}";
-        let s = parse_summary(raw);
+        let cleaned = crate::llm::strip_thoughts(raw);
+        let s = parse_summary(&cleaned);
         assert!(
             s.as_ref()
                 .map(|x| x.as_str())

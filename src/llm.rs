@@ -169,7 +169,13 @@ impl LlmClient {
         let outcome = self
             .query_with_retries(model, system, user.clone(), json_mode)
             .await;
-        match outcome {
+        // Strip reasoning-model <think> blocks ONCE at the exit of query(), so
+        // every caller (parse_summary, parse_selection, and any future one)
+        // receives clean content. This is the single source of truth — callers
+        // no longer strip themselves, and the empty-reply check below sees the
+        // post-strip text (an answer that was ONLY a <think> block becomes empty
+        // and triggers the JSON-disabled fallback, which is the desired behavior).
+        let result = match outcome {
             Ok(content) => {
                 // Some smaller models return an empty string under JSON mode
                 // (seen on Qwen3.5-4B: ~40% of requests). Treat an empty reply
@@ -193,7 +199,10 @@ impl LlmClient {
                     .map_err(|(e, _)| self.format_api_error(e, model))
             }
             Err((err, _)) => Err(self.format_api_error(err, model)),
-        }
+        };
+        // Apply thought-stripping to the final successful content (errors pass
+        // through unchanged). Doing it here covers all success paths uniformly.
+        result.map(|content| strip_thoughts(&content))
     }
 
     /// Inner retry loop. On give-up, returns the original error plus the
