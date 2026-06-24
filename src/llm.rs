@@ -1,82 +1,321 @@
 use anyhow::{Result, anyhow};
-use async_openai::{Client, config::OpenAIConfig, error::OpenAIError};
+use async_openai::error::OpenAIError;
+use async_openai::types::chat::{
+    ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestUserMessageArgs,
+    CreateChatCompletionRequestArgs, ResponseFormat,
+};
+use async_openai::{Client, config::OpenAIConfig};
+use rand::Rng;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::timeout;
 
-/// Default timeout for LLM requests (60 seconds)
-const LLM_TIMEOUT: Duration = Duration::from_secs(60);
+use crate::config::LlmSettings;
+
+// ---------------------------------------------------------------------------
+// Built-in system prompts (fixed, not user-overridable per design decision).
+// Each constrains the model to a strict JSON output so downstream parsing is
+// reliable, with a graceful-text fallback handled by the caller when the
+// endpoint doesn't actually support response_format.
+// ---------------------------------------------------------------------------
+
+/// System prompt for node summarization (enrich). Constrained JSON output.
+///
+/// The length guidance deliberately avoids "one short sentence" — A/B testing
+/// across models showed that overly tight length constraints make the model drop
+/// specific names, numbers, and enumerated items (e.g. config values, damage
+/// types). "1-2 sentences, preserving specifics" keeps the summary compact
+/// while retaining the detail that makes an index entry actually useful.
+pub const SUMMARIZE_SYSTEM: &str = "You are a concise summarizer for a document index. \
+Reply ONLY with a JSON object of the form {\"summary\": \"<1-2 sentences>\"}. \
+Preserve specific names, numbers, and enumerated items. \
+No prose outside the JSON.";
+
+/// System prompt for tree navigation (search). Constrained JSON output.
+pub const SEARCH_SYSTEM: &str = "You are a document-index navigator. \
+Given a query and a numbered list of items, reply ONLY with a JSON object of the form \
+{\"items\": [1, 3]} listing the numbers of items that match the query by name or content. \
+Use {\"items\": []} if none match. No prose outside the JSON.";
+
+/// Strip reasoning-model "thought" blocks from a model reply before parsing.
+///
+/// Reasoning models (DeepSeek-R1, Qwen3, VibeThinker, ...) emit a chain-of-
+/// thought wrapped in `<think>...</think>` (or `<|channel|>...<|end|>` for
+/// some Qwen3 variants) before the final answer. Left in place, these break
+/// strict JSON/numeric parsing. This helper removes them and returns whatever
+/// the model wrote afterwards. Non-reasoning models are unaffected (no tag
+/// present -> input returned trimmed).
+pub fn strip_thoughts(reply: &str) -> String {
+    // Remove `<think>...</think>` blocks (and an unclosed `<think>` that runs
+    // to end-of-text, which some servers truncate mid-generation).
+    let mut out = reply.to_string();
+    while let Some(start) = out.find("<think>") {
+        if let Some(end) = out[start..].find("</think>") {
+            let abs_end = start + end + "</think>".len();
+            out.replace_range(start..abs_end, "");
+        } else {
+            // Unclosed <think> ... drop everything from the tag to the end.
+            out.truncate(start);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Maximum backoff between retries (cap on the exponential component).
+const BACKOFF_CAP: Duration = Duration::from_secs(8);
+/// Multiplier base for exponential backoff (2^attempt seconds, capped).
+const BACKOFF_BASE_MS: u64 = 1000;
+/// Random jitter added to each backoff to avoid thundering-herd retries.
+const JITTER_CAP_MS: u64 = 500;
 
 #[derive(Clone, Debug)]
 pub struct LlmClient {
     client: Client<OpenAIConfig>,
     base_url: Option<String>,
-    semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    semaphore: Arc<tokio::sync::Semaphore>,
+    settings: LlmSettings,
+    usage: Arc<UsageAccumulator>,
+}
+
+/// Aggregated token/request usage across the lifetime of a client. Cheap
+/// atomic counters so concurrent calls can update it without locking.
+#[derive(Debug, Default)]
+pub struct UsageAccumulator {
+    prompt_tokens: AtomicU64,
+    completion_tokens: AtomicU64,
+    total_tokens: AtomicU64,
+    requests: AtomicU64,
+}
+
+impl UsageAccumulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record(&self, prompt: u64, completion: u64, total: u64) {
+        self.prompt_tokens.fetch_add(prompt, Ordering::Relaxed);
+        self.completion_tokens
+            .fetch_add(completion, Ordering::Relaxed);
+        self.total_tokens.fetch_add(total, Ordering::Relaxed);
+        self.requests.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// (prompt, completion, total, requests)
+    pub fn snapshot(&self) -> (u64, u64, u64, u64) {
+        (
+            self.prompt_tokens.load(Ordering::Relaxed),
+            self.completion_tokens.load(Ordering::Relaxed),
+            self.total_tokens.load(Ordering::Relaxed),
+            self.requests.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// Result of classifying an error for retry decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retryable {
+    /// Transient: 429, 5xx, network — worth retrying after backoff.
+    Retry,
+    /// Permanent: 401, model_not_found, context_length, quota, 400, etc.
+    Fatal,
+    /// The server rejected the `response_format=JsonObject` parameter. Retry
+    /// once with JSON disabled (does not consume a retry slot).
+    JsonUnsupported,
 }
 
 impl LlmClient {
-    pub fn new(api_key: String, base_url: Option<String>) -> Self {
+    pub fn new(api_key: String, base_url: Option<String>, settings: LlmSettings) -> Self {
         let mut config = OpenAIConfig::default().with_api_key(api_key);
-
         if let Some(ref url) = base_url {
             config = config.with_api_base(url.clone());
         }
-
         let client = Client::with_config(config);
         Self {
             client,
             base_url,
-            semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(10)), // Limit to 10 concurrent requests
+            semaphore: Arc::new(tokio::sync::Semaphore::new(
+                settings.max_concurrency as usize,
+            )),
+            settings,
+            usage: Arc::new(UsageAccumulator::new()),
         }
     }
 
-    pub async fn query(&self, model: &str, prompt: String) -> Result<String> {
-        // Acquire semaphore permit
+    /// Snapshot of cumulative token usage across all calls on this client.
+    /// Returns `(prompt_tokens, completion_tokens, total_tokens, requests)`.
+    pub fn usage_summary(&self) -> (u64, u64, u64, u64) {
+        self.usage.snapshot()
+    }
+
+    /// Send a chat completion. Retries transient failures up to
+    /// `settings.max_retries` with exponential backoff + jitter. When
+    /// `json_mode` is true the request asks for `response_format=JsonObject`;
+    /// if the endpoint rejects that (or returns an empty body under JSON mode)
+    /// it falls back to a single plain-text request.
+    pub async fn query(
+        &self,
+        model: &str,
+        system: &str,
+        user: String,
+        json_mode: bool,
+    ) -> Result<String> {
+        // One permit per logical request, held across all retries.
         let _permit = self.semaphore.acquire().await?;
 
-        let request = async_openai::types::chat::CreateChatCompletionRequestArgs::default()
-            .model(model)
-            .messages([
-                async_openai::types::chat::ChatCompletionRequestUserMessageArgs::default()
-                    .content(prompt)
-                    .build()?
-                    .into(),
-            ])
+        // Initial attempt honors json_mode; if the endpoint rejects JSON we
+        // disable it for a single retry (does not burn a retry slot) and
+        // continue with plain text thereafter.
+        let outcome = self
+            .query_with_retries(model, system, user.clone(), json_mode)
+            .await;
+        match outcome {
+            Ok(content) => {
+                // Some smaller models return an empty string under JSON mode
+                // (seen on Qwen3.5-4B: ~40% of requests). Treat an empty reply
+                // in JSON mode as "endpoint can't handle JSON" and retry once
+                // without it — same one-shot fallback as JsonUnsupported.
+                if json_mode && content.trim().is_empty() {
+                    tracing::warn!("Empty reply under JSON mode; retrying without JSON mode");
+                    self.query_with_retries(model, system, user, false)
+                        .await
+                        .map_err(|(e, _)| self.format_api_error(e, model))
+                } else {
+                    Ok(content)
+                }
+            }
+            Err((_err, GiveUpReason::JsonUnsupported)) if json_mode => {
+                tracing::warn!(
+                    "Endpoint rejected response_format=json_object; retrying without JSON mode"
+                );
+                self.query_with_retries(model, system, user, false)
+                    .await
+                    .map_err(|(e, _)| self.format_api_error(e, model))
+            }
+            Err((err, _)) => Err(self.format_api_error(err, model)),
+        }
+    }
+
+    /// Inner retry loop. On give-up, returns the original error plus the
+    /// reason so the caller can decide whether to try a JSON-disabled retry.
+    async fn query_with_retries(
+        &self,
+        model: &str,
+        system: &str,
+        user: String,
+        json_mode: bool,
+    ) -> Result<String, (OpenAIError, GiveUpReason)> {
+        let max_attempts = self.settings.max_retries.saturating_add(1); // initial + retries
+        let timeout_dur = Duration::from_secs(self.settings.request_timeout);
+
+        for attempt in 0..max_attempts {
+            match self
+                .single_attempt(model, system, &user, json_mode, timeout_dur)
+                .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(err) => {
+                    let classification = classify(&err);
+                    tracing::debug!(
+                        attempt,
+                        max_attempts,
+                        classification = ?classification,
+                        error = %err,
+                        "LLM attempt failed"
+                    );
+
+                    let is_last = attempt + 1 >= max_attempts;
+                    match classification {
+                        Retryable::Fatal => {
+                            return Err((err, GiveUpReason::Fatal));
+                        }
+                        Retryable::JsonUnsupported => {
+                            return Err((err, GiveUpReason::JsonUnsupported));
+                        }
+                        Retryable::Retry if !is_last => {
+                            let backoff = backoff_for(attempt);
+                            tracing::info!(
+                                ?backoff,
+                                "Transient LLM failure; backing off before retry"
+                            );
+                            tokio::time::sleep(backoff).await;
+                            continue;
+                        }
+                        Retryable::Retry => {
+                            return Err((err, GiveUpReason::Fatal));
+                        }
+                    }
+                }
+            }
+        }
+        // Unreachable: the loop returns on first success, fatal, or last attempt.
+        unreachable!("retry loop exhausted without returning");
+    }
+
+    /// One HTTP attempt. Returns the assistant content string on success.
+    async fn single_attempt(
+        &self,
+        model: &str,
+        system: &str,
+        user: &str,
+        json_mode: bool,
+        timeout_dur: Duration,
+    ) -> std::result::Result<String, OpenAIError> {
+        let system_msg = ChatCompletionRequestSystemMessageArgs::default()
+            .content(system)
+            .build()?;
+        let user_msg = ChatCompletionRequestUserMessageArgs::default()
+            .content(user)
             .build()?;
 
-        let chat = self.client.chat();
-        let api_call = chat.create(request);
+        let mut builder = CreateChatCompletionRequestArgs::default();
+        builder
+            .model(model)
+            .messages([system_msg.into(), user_msg.into()]);
+        if json_mode {
+            builder.response_format(ResponseFormat::JsonObject);
+        }
+        let request = builder.build()?;
 
-        let response = match timeout(LLM_TIMEOUT, api_call).await {
+        let chat = self.client.chat();
+        let response = match timeout(timeout_dur, chat.create(request)).await {
             Ok(Ok(resp)) => resp,
-            Ok(Err(e)) => return Err(self.format_api_error(e, model)),
+            Ok(Err(e)) => return Err(e),
             Err(_) => {
-                return Err(anyhow!(
-                    "⏱️  Request timed out after {}s\n\n\
-                     The LLM API at {} is not responding.\n\n\
-                     Possible causes:\n\
-                     • Network connectivity issues\n\
-                     • API server is overloaded\n\
-                     • Firewall blocking the connection\n\n\
-                     Try: Check your internet connection or try again later.",
-                    LLM_TIMEOUT.as_secs(),
-                    self.base_url.as_deref().unwrap_or("api.openai.com")
-                ));
+                // Synthesize an error the classifier will treat as retryable
+                // (network/timeout). There's no native timeout variant, so we
+                // stuff it into InvalidArgument which classify() recognises by
+                // the "timed out" marker.
+                return Err(OpenAIError::InvalidArgument(format!(
+                    "request timed out after {}s",
+                    timeout_dur.as_secs()
+                )));
             }
         };
 
+        // Record usage if the endpoint reported it.
+        if let Some(u) = response.usage {
+            self.usage.record(
+                u.prompt_tokens as u64,
+                u.completion_tokens as u64,
+                u.total_tokens as u64,
+            );
+        }
+
         let content = response
             .choices
-            .first()
-            .and_then(|c| c.message.content.clone())
+            .into_iter()
+            .next()
+            .and_then(|c| c.message.content)
             .unwrap_or_default();
-
         Ok(content)
     }
 
+    /// Format an `OpenAIError` into a human-friendly, actionable anyhow error.
+    /// Kept for the fatal/give-up path so users still get the curated messages.
     fn format_api_error(&self, error: OpenAIError, model: &str) -> anyhow::Error {
         let error_str = error.to_string();
 
-        // Model not found
         if error_str.contains("model_not_found")
             || error_str.contains("does not exist")
             || error_str.contains("No model found")
@@ -95,7 +334,6 @@ impl LlmClient {
             );
         }
 
-        // Invalid API key
         if error_str.contains("invalid_api_key")
             || error_str.contains("Incorrect API key")
             || error_str.contains("401")
@@ -112,7 +350,6 @@ impl LlmClient {
             );
         }
 
-        // Quota exceeded / billing issues
         if error_str.contains("insufficient_quota")
             || error_str.contains("quota")
             || error_str.contains("billing")
@@ -131,19 +368,18 @@ impl LlmClient {
             );
         }
 
-        // Rate limit
         if error_str.contains("rate_limit") || error_str.contains("429") {
             return anyhow!(
                 "⚡ Rate limit exceeded\n\n\
-                 You're making too many requests. Please wait a moment and try again.\n\n\
+                 Retried {} times but the API is still throttling requests.\n\n\
                  Tips:\n\
-                 • Wait 30-60 seconds before retrying\n\
-                 • Consider upgrading your OpenAI plan for higher limits\n\
-                 • Use a local model for unlimited requests: ollama pull llama3.2"
+                 • Wait a minute or two and try again\n\
+                 • Lower concurrency: RINDEX_MAX_CONCURRENCY=2\n\
+                 • Consider a higher rate-limit tier, or a local model: ollama pull llama3.2",
+                self.settings.max_retries
             );
         }
 
-        // Connection refused (Ollama not running)
         if error_str.contains("Connection refused")
             || error_str.contains("connection error")
             || error_str.contains("ECONNREFUSED")
@@ -172,7 +408,6 @@ impl LlmClient {
             );
         }
 
-        // Context length exceeded
         if error_str.contains("context_length") || error_str.contains("maximum context") {
             return anyhow!(
                 "📏 Context length exceeded\n\n\
@@ -183,7 +418,6 @@ impl LlmClient {
             );
         }
 
-        // Generic API error - include original message
         anyhow!(
             "❌ API Error\n\n\
              {}\n\n\
@@ -194,4 +428,210 @@ impl LlmClient {
             model
         )
     }
+}
+
+/// Why the retry loop gave up. Tagged alongside the original error.
+enum GiveUpReason {
+    /// Permanent error or out of retries.
+    Fatal,
+    /// Endpoint rejected response_format=json_object.
+    JsonUnsupported,
+}
+
+/// Decide whether an error is worth retrying. Uses the structured
+/// `OpenAIError` where possible and falls back to message substring matching
+/// because the HTTP status is not propagated by async-openai.
+fn classify(err: &OpenAIError) -> Retryable {
+    // Transport-level errors (connection reset, DNS, TLS) are always retryable.
+    if matches!(err, OpenAIError::Reqwest(_)) {
+        return Retryable::Retry;
+    }
+
+    // Some endpoints (older Ollama, LM Studio) reject response_format entirely.
+    // Detect by the parameter name appearing in the error text.
+    let s = err.to_string();
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("response_format")
+        || lower.contains("unrecognized request argument")
+        || lower.contains("additional properties")
+    {
+        return Retryable::JsonUnsupported;
+    }
+
+    // Timeouts synthesized by single_attempt() land in InvalidArgument.
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return Retryable::Retry;
+    }
+
+    // Retryable: rate limits and 5xx-shaped messages.
+    if lower.contains("rate_limit")
+        || lower.contains("429")
+        || lower.contains("server error")
+        || lower.contains("bad gateway")
+        || lower.contains("service unavailable")
+        || lower.contains("gateway timeout")
+        || lower.contains("internal server error")
+        || lower.contains("overloaded")
+        || lower.contains("temporarily")
+    {
+        return Retryable::Retry;
+    }
+
+    // Everything else (401, model_not_found, context_length, quota, 400,
+    // deserialization) is treated as fatal — retrying won't help.
+    Retryable::Fatal
+}
+
+/// Exponential backoff with jitter for a given 0-based attempt index.
+/// attempt 0 -> ~1s, attempt 1 -> ~2s, attempt 2 -> ~4s, capped at BACKOFF_CAP,
+/// plus up to 500ms of random jitter.
+fn backoff_for(attempt: u32) -> Duration {
+    let exp = BACKOFF_BASE_MS
+        .checked_shl(attempt)
+        .unwrap_or(u64::MAX)
+        .min(BACKOFF_CAP.as_millis() as u64);
+    let jitter = rand::rng().random_range(0..=JITTER_CAP_MS);
+    Duration::from_millis(exp + jitter)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_openai::error::ApiError;
+
+    fn api_err(message: &str, code: Option<&str>) -> OpenAIError {
+        OpenAIError::ApiError(ApiError {
+            message: message.to_string(),
+            r#type: None,
+            param: None,
+            code: code.map(|s| s.to_string()),
+        })
+    }
+
+    #[test]
+    fn strip_thoughts_removes_closed_block() {
+        let raw = "<think>let me reason about this</think>{\"summary\":\"x\"}";
+        assert_eq!(strip_thoughts(raw), "{\"summary\":\"x\"}");
+    }
+
+    #[test]
+    fn strip_thoughts_removes_unclosed_block() {
+        // Truncated generation: <think> never closed. Drop from the tag on.
+        let raw = "<think>blah blah and then it got cut off";
+        assert_eq!(strip_thoughts(raw), "");
+    }
+
+    #[test]
+    fn strip_thoughts_noop_without_tag() {
+        // Non-reasoning model — unaffected.
+        let raw = "{\"summary\":\"plain reply\"}";
+        assert_eq!(strip_thoughts(raw), "{\"summary\":\"plain reply\"}");
+    }
+
+    #[test]
+    fn strip_thoughts_removes_multiple_blocks() {
+        let raw = "<think>a</think>middle<think>b</think>end";
+        assert_eq!(strip_thoughts(raw), "middleend");
+    }
+
+    #[test]
+    fn strip_thoughts_trims_surrounding_whitespace() {
+        let raw = "\n  <think>x</think>  {\"items\":[1]}  \n";
+        assert_eq!(strip_thoughts(raw), "{\"items\":[1]}");
+    }
+
+    #[test]
+    fn classify_rate_limit_is_retryable() {
+        let err = api_err("rate_limit_exceeded", Some("rate_limit_exceeded"));
+        assert_eq!(classify(&err), Retryable::Retry);
+    }
+
+    #[test]
+    fn classify_5xx_messages_are_retryable() {
+        assert_eq!(classify(&api_err("Bad gateway", None)), Retryable::Retry);
+        assert_eq!(
+            classify(&api_err("internal server error", None)),
+            Retryable::Retry
+        );
+        assert_eq!(
+            classify(&api_err("The engine is currently overloaded", None)),
+            Retryable::Retry
+        );
+    }
+
+    #[test]
+    fn classify_auth_errors_are_fatal() {
+        assert_eq!(
+            classify(&api_err("Incorrect API key", Some("invalid_api_key"))),
+            Retryable::Fatal
+        );
+        assert_eq!(
+            classify(&api_err("model not found", Some("model_not_found"))),
+            Retryable::Fatal
+        );
+    }
+
+    #[test]
+    fn classify_context_length_is_fatal() {
+        let err = api_err("maximum context length exceeded", None);
+        assert_eq!(classify(&err), Retryable::Fatal);
+    }
+
+    #[test]
+    fn classify_response_format_rejection_is_json_unsupported() {
+        let err = api_err(
+            "unrecognized request argument supplied: response_format",
+            None,
+        );
+        assert_eq!(classify(&err), Retryable::JsonUnsupported);
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        let b0 = backoff_for(0).as_millis();
+        let b1 = backoff_for(1).as_millis();
+        let b2 = backoff_for(2).as_millis();
+        // base + jitter, so b0 in [1000, 1500], etc.
+        assert!((1000..=1500).contains(&b0), "b0={b0}");
+        assert!((2000..=2500).contains(&b1), "b1={b1}");
+        assert!((4000..=4500).contains(&b2), "b2={b2}");
+        // Large attempt must not exceed cap + jitter.
+        let big = backoff_for(20).as_millis();
+        assert!(
+            big <= (BACKOFF_CAP.as_millis() + JITTER_CAP_MS as u128),
+            "big={big}"
+        );
+    }
+
+    #[test]
+    fn usage_accumulator_records_and_snapshots() {
+        let u = UsageAccumulator::new();
+        u.record(100, 20, 120);
+        u.record(50, 10, 60);
+        let (p, c, t, r) = u.snapshot();
+        assert_eq!(p, 150);
+        assert_eq!(c, 30);
+        assert_eq!(t, 180);
+        assert_eq!(r, 2);
+    }
+
+    #[test]
+    fn client_constructs_with_settings() {
+        let settings = LlmSettings {
+            max_retries: 2,
+            request_timeout: 5,
+            max_concurrency: 3,
+        };
+        let client = LlmClient::new("k".into(), None, settings);
+        let (p, c, t, r) = client.usage_summary();
+        assert_eq!((p, c, t, r), (0, 0, 0, 0));
+    }
+
+    // Note: end-to-end query() testing requires a live HTTP server, which is
+    // out of scope here. The retry/error/usage units above cover the logic;
+    // JSON response parsing is unit-tested in search.rs and generator.rs.
 }

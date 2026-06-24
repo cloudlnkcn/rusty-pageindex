@@ -21,6 +21,7 @@ indicatif = "0.18.3"
 pdf-extract = "0.10.0"
 pulldown-cmark = "0.13.0"
 quick-xml = "0.40.1"
+rand = "0.9"
 zip = "5.1"
 reqwest = { version = "0.13.1", features = ["json"] }
 serde = { version = "1.0.228", features = ["derive"] }

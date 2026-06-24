@@ -6,13 +6,16 @@ use std::path::PathBuf;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("🚀 Rusty Page Indexer - API Example");
 
-    // 1. Load configuration (from environment or default)
+    // 1. Load configuration (from environment or default). load_config() now
+    //    also picks up OPENAI_API_KEY / OPENAI_BASE_URL / RINDEX_MODEL from the
+    //    environment automatically.
     let config = config::load_config().unwrap_or_else(|_| {
         println!("⚠️  Config not found, using defaults");
         config::Config {
             openai_api_key: env::var("OPENAI_API_KEY").unwrap_or_default(),
             openai_api_base: None,
             default_model: "gpt-4o".to_string(),
+            ..Default::default()
         }
     });
 

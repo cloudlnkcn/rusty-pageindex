@@ -313,8 +313,12 @@ async fn handle_query(
     let model = model_override.unwrap_or(config.default_model.clone());
     let config_dir = config::get_config_dir();
     let manifest = manifest::Manifest::load(&config_dir)?;
-    let llm_client = llm::LlmClient::new(config.openai_api_key, config.openai_api_base);
-    let generator = generator::TreeGenerator::new(llm_client);
+    let llm_client = llm::LlmClient::new(
+        config.openai_api_key.clone(),
+        config.openai_api_base.clone(),
+        config::LlmSettings::from_config(&config),
+    );
+    let generator = generator::TreeGenerator::new(llm_client.clone());
 
     println!(
         "{} Searching for: \"{}\"...",
@@ -425,6 +429,19 @@ async fn handle_query(
             "\n{} Total matches: {}",
             "✨".green(),
             total_matches.to_string().bold()
+        );
+    }
+
+    // Report token usage from the query run.
+    let (p, c, t, r) = llm_client.usage_summary();
+    if r > 0 {
+        eprintln!(
+            "{} LLM usage: {} prompt + {} completion = {} tokens across {} requests",
+            "📊".green(),
+            p.to_string().bold(),
+            c.to_string().bold(),
+            t.to_string().bold(),
+            r.to_string().bold(),
         );
     }
 

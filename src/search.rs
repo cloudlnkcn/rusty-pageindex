@@ -1,5 +1,7 @@
+use crate::llm::SEARCH_SYSTEM;
 use crate::tree::{Node, NodeType};
 use anyhow::Result;
+use serde::Deserialize;
 
 impl crate::generator::TreeGenerator {
     pub async fn search(&self, tree: &[Node], query: &str, model: &str) -> Result<Vec<Node>> {
@@ -65,15 +67,11 @@ impl crate::generator::TreeGenerator {
             level_summary.join("\n")
         );
 
-        let response: String = self.llm.query(model, prompt).await?;
+        let response: String = self.llm.query(model, SEARCH_SYSTEM, prompt, true).await?;
 
-        // Parse response
-        let selected_indices: Vec<usize> = response
-            .split(|c: char| c == ',' || c.is_whitespace() || c == '.')
-            .filter_map(|s| s.trim().parse::<usize>().ok())
-            .filter(|&i| i >= 1 && i <= nodes.len())
-            .map(|i| i - 1)
-            .collect();
+        // Prefer the JSON reply shape {"items": [1, 3]}; fall back to the
+        // legacy numeric-split parser for endpoints that ignore response_format.
+        let selected_indices = parse_selection(&response, nodes.len());
 
         let mut futures = Vec::new();
         let mut leaf_results = Vec::new();
@@ -96,5 +94,105 @@ impl crate::generator::TreeGenerator {
         }
 
         Ok(leaf_results)
+    }
+}
+
+/// Expected JSON shape from the search navigator: `{"items": [1, 3]}`.
+#[derive(Deserialize)]
+struct SearchAnswer {
+    items: Vec<usize>,
+}
+
+/// Turn the LLM's reply into 0-based node indices, clamped to `[0, len)`.
+///
+/// Tries the strict JSON shape first; if that fails (provider ignored
+/// `response_format`, or the model added prose), falls back to scanning the
+/// raw text for numbers — the original parser behaviour.
+fn parse_selection(response: &str, len: usize) -> Vec<usize> {
+    // Strip reasoning-model <think>...</think> blocks first so they don't
+    // break JSON parsing and don't confuse the numeric scanner.
+    let cleaned = crate::llm::strip_thoughts(response);
+    let from_json: Option<Vec<usize>> = serde_json::from_str::<SearchAnswer>(cleaned.trim())
+        .ok()
+        .map(|a| a.items);
+
+    let raw_numbers = match from_json {
+        Some(items) if !items.is_empty() => items,
+        // Either JSON parsed to empty, or JSON failed -> scan text.
+        _ => scan_numbers(&cleaned),
+    };
+
+    raw_numbers
+        .into_iter()
+        .filter(|&i| i >= 1 && i <= len)
+        .map(|i| i - 1)
+        .collect()
+}
+
+/// Legacy numeric scanner: split on commas, whitespace, and dots, keep tokens
+/// that parse as integers. Robust to "1, 3" / "1 and 3" / "Items 1,3 match".
+fn scan_numbers(response: &str) -> Vec<usize> {
+    response
+        .split(|c: char| c == ',' || c.is_whitespace() || c == '.')
+        .filter_map(|s| s.trim().parse::<usize>().ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_selection_from_json() {
+        let got = parse_selection(r#"{"items": [2, 4]}"#, 5);
+        assert_eq!(got, vec![1, 3]); // 0-based
+    }
+
+    #[test]
+    fn parse_selection_empty_json_items() {
+        let got = parse_selection(r#"{"items": []}"#, 5);
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn parse_selection_falls_back_to_text_scan() {
+        // Endpoint ignored response_format and replied with prose.
+        let got = parse_selection("The matching items are 1 and 3.", 5);
+        assert_eq!(got, vec![0, 2]);
+    }
+
+    #[test]
+    fn parse_selection_legacy_numeric_only() {
+        let got = parse_selection("1, 3", 5);
+        assert_eq!(got, vec![0, 2]);
+    }
+
+    #[test]
+    fn parse_selection_clamps_out_of_range() {
+        let got = parse_selection(r#"{"items": [1, 9, 0]}"#, 5);
+        assert_eq!(got, vec![0]); // 9 and 0 filtered out
+    }
+
+    #[test]
+    fn parse_selection_handles_none_reply() {
+        let got = parse_selection("NONE", 5);
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn parse_selection_strips_think_block_then_parses_json() {
+        // Reasoning model emits chain-of-thought before the JSON answer.
+        let raw = "<think>Query is about auth. Items 2 and 4 mention tokens/login. \
+                   So answer is 2,4.</think>{\"items\": [2, 4]}";
+        let got = parse_selection(raw, 5);
+        assert_eq!(got, vec![1, 3]); // 0-based
+    }
+
+    #[test]
+    fn parse_selection_think_block_then_prose_falls_back_to_scan() {
+        // Reasoning model + endpoint that ignored response_format -> prose.
+        let raw = "<think>items 1 and 3 match</think>The answer is 1, 3.";
+        let got = parse_selection(raw, 5);
+        assert_eq!(got, vec![0, 2]);
     }
 }

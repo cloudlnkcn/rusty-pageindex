@@ -162,8 +162,9 @@ pub async fn run_index(
         let llm_client = llm::LlmClient::new(
             config.openai_api_key.clone(),
             config.openai_api_base.clone(),
+            config::LlmSettings::from_config(&config),
         );
-        let generator = generator::TreeGenerator::new(llm_client);
+        let generator = generator::TreeGenerator::new(llm_client.clone());
 
         // Enrich all nodes in the tree
         let mut nodes_vec = vec![root];
@@ -172,6 +173,19 @@ pub async fn run_index(
             .await?;
         root = nodes_vec.into_iter().next().unwrap();
         epb.finish_with_message("Enrichment complete!");
+
+        // Report token usage from the enrichment run.
+        let (p, c, t, r) = llm_client.usage_summary();
+        if r > 0 {
+            eprintln!(
+                "{} LLM usage: {} prompt + {} completion = {} tokens across {} requests",
+                "📊".green(),
+                p.to_string().bold(),
+                c.to_string().bold(),
+                t.to_string().bold(),
+                r.to_string().bold(),
+            );
+        }
     } else {
         tracing::info!("Skipping enrichment (disabled or no new files)");
     }

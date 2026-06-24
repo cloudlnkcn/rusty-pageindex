@@ -1,8 +1,9 @@
-use crate::llm::LlmClient;
+use crate::llm::{LlmClient, SUMMARIZE_SYSTEM};
 use crate::parser::md::MarkdownParser;
 use crate::parser::pdf::PdfParser;
 use crate::tree::Node;
 use anyhow::{Result, bail};
+use serde::Deserialize;
 use std::path::Path;
 
 #[derive(Clone)]
@@ -83,14 +84,12 @@ impl TreeGenerator {
         let span = tracing::info_span!("summarize_node", title = %node.title, id = %node.node_id);
         let _enter = span.enter();
 
-        if let Some(ref text) = node.text {
+        let prompt = if let Some(ref text) = node.text {
             tracing::debug!("Summarizing leaf node with text ({} chars)", text.len());
-            let prompt = format!(
+            format!(
                 "Summarize the following section briefly for a document index. Focus on key topics and purpose:\n\n{}",
                 text
-            );
-            node.summary = Some(self.llm.query(model, prompt).await?);
-            tracing::info!("Summarized leaf node: {}", node.title);
+            )
         } else if !node.nodes.is_empty() {
             tracing::debug!("Summarizing branch node with {} children", node.nodes.len());
             let child_info: Vec<_> = node
@@ -98,14 +97,28 @@ impl TreeGenerator {
                 .iter()
                 .map(|n| format!("- {}: {:?}", n.title, n.summary))
                 .collect();
-            let prompt = format!(
+            format!(
                 "Provide a very brief 1-sentence high-level summary of the section '{}' based on these subsections:\n{}",
                 node.title,
                 child_info.join("\n")
-            );
-            node.summary = Some(self.llm.query(model, prompt).await?);
-            tracing::info!("Summarized branch node: {}", node.title);
-        }
+            )
+        } else {
+            // Nothing to summarize (no text and no children) — skip.
+            return Ok(());
+        };
+
+        // Request JSON; gracefully degrade to raw text if the model didn't
+        // return valid JSON (older endpoints ignore response_format entirely).
+        let raw = self
+            .llm
+            .query(model, SUMMARIZE_SYSTEM, prompt, true)
+            .await?;
+        let summary = parse_summary(&raw).unwrap_or_else(|| {
+            tracing::debug!("Summary response was not valid JSON; using raw text");
+            raw
+        });
+        node.summary = Some(summary);
+        tracing::info!("Summarized node: {}", node.title);
         Ok(())
     }
 
@@ -129,5 +142,83 @@ impl TreeGenerator {
             }
         }
         Ok(false)
+    }
+}
+
+/// Expected JSON shape from the summarizer: `{"summary": "..."}`.
+#[derive(Deserialize)]
+struct SummaryAnswer {
+    summary: String,
+}
+
+/// Parse a summary out of the model's JSON reply. Returns None on any parse
+/// failure so the caller can fall back to the raw text.
+///
+/// Reasoning-model `<think>...</think>` blocks are stripped first so they
+/// don't break JSON parsing (and don't leak into the stored summary on the
+/// fallback path).
+fn parse_summary(raw: &str) -> Option<String> {
+    let cleaned = crate::llm::strip_thoughts(raw);
+    let parsed: SummaryAnswer = serde_json::from_str(cleaned.trim()).ok()?;
+    let trimmed = parsed.summary.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_summary_valid_json() {
+        let s = parse_summary(r#"{"summary": "Covers auth flow and tokens."}"#);
+        assert_eq!(s.as_deref(), Some("Covers auth flow and tokens."));
+    }
+
+    #[test]
+    fn parse_summary_strips_whitespace() {
+        let s = parse_summary(r#"  {"summary": "  trimmed  "}  "#);
+        assert_eq!(s.as_deref(), Some("trimmed"));
+    }
+
+    #[test]
+    fn parse_summary_rejects_empty() {
+        assert!(parse_summary(r#"{"summary": ""}"#).is_none());
+        assert!(parse_summary(r#"{"summary": "   "}"#).is_none());
+    }
+
+    #[test]
+    fn parse_summary_rejects_non_json() {
+        // Free-text reply (endpoint ignored response_format) -> None, caller
+        // falls back to the raw string.
+        assert!(parse_summary("This section is about caching.").is_none());
+        assert!(parse_summary("{not valid json}").is_none());
+    }
+
+    #[test]
+    fn parse_summary_strips_think_block() {
+        // Reasoning model (VibeThinker / Qwen3 / DeepSeek-R1) wraps the answer
+        // in <think>...</think>. Without stripping, JSON parse fails and the
+        // raw block would leak into the stored summary.
+        let raw = "<think>The user wants a summary of the auth section. \
+                   Key points: bearer token, oauth, 3600s expiry, refresh, rate limit. \
+                   I'll write one sentence.</think>\
+                   {\"summary\": \"Auth uses Bearer tokens via OAuth, expiring after 3600s, with refresh and 1000 req/min limit.\"}";
+        let s = parse_summary(raw);
+        assert!(
+            s.as_ref()
+                .map(|x| x.as_str())
+                .unwrap_or("")
+                .contains("Bearer tokens"),
+            "expected Bearer tokens in summary, got: {:?}",
+            s
+        );
+        assert!(
+            s.map(|x| !x.contains("<think>")).unwrap_or(true),
+            "<think> must not leak into the summary"
+        );
     }
 }
