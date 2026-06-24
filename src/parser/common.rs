@@ -74,6 +74,10 @@ pub fn build_tree_from_paragraphs(paragraphs: &[Paragraph]) -> Vec<Node> {
     // appended to the deepest node currently on the stack.
     let mut stack: Vec<(usize, Node)> = Vec::new();
     let mut id_counter = 0u32;
+    // Body text that appears before the first heading has no enclosing section.
+    // Collect it into a preamble rather than panicking; it becomes a leading
+    // root node titled after the document (e.g. an abstract / introduction).
+    let mut preamble: Vec<String> = Vec::new();
 
     // Seed an implicit root so body text before the first heading has a home.
     let push_node = |level: usize,
@@ -116,15 +120,19 @@ pub fn build_tree_from_paragraphs(paragraphs: &[Paragraph]) -> Vec<Node> {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let target = stack
-                    .last_mut()
-                    .map(|(_, n)| n)
-                    .expect("stack is seeded with a root before body text");
-                let buf = target.text.get_or_insert_with(String::new);
-                if !buf.is_empty() {
-                    buf.push('\n');
+                match stack.last_mut() {
+                    Some((_, target)) => {
+                        let buf = target.text.get_or_insert_with(String::new);
+                        if !buf.is_empty() {
+                            buf.push('\n');
+                        }
+                        buf.push_str(line);
+                    }
+                    // Body before the first heading: collect as a preamble
+                    // instead of panicking (a document may start with an
+                    // abstract/introduction before any heading).
+                    None => preamble.push(line.clone()),
                 }
-                buf.push_str(line);
             }
         }
     }
@@ -136,6 +144,15 @@ pub fn build_tree_from_paragraphs(paragraphs: &[Paragraph]) -> Vec<Node> {
         } else {
             root_nodes.push(finished);
         }
+    }
+
+    // If body text preceded the first heading, emit it as a leading section so
+    // it isn't lost (abstracts, document purpose statements, etc.).
+    if !preamble.is_empty() {
+        id_counter += 1;
+        let mut node = Node::new("Document".to_string(), format!("{:04}", id_counter));
+        node.text = Some(preamble.join("\n"));
+        root_nodes.insert(0, node);
     }
 
     root_nodes
@@ -313,6 +330,43 @@ mod tests {
         let paras = vec![Paragraph::heading(1, "T"), Paragraph::body("x")];
         let tree = build_tree_from_paragraphs(&paras);
         assert_eq!(tree[0].node_type, NodeType::Section);
+    }
+
+    #[test]
+    fn body_before_first_heading_does_not_panic() {
+        // Regression: a document that starts with body text (abstract /
+        // introduction) BEFORE the first heading used to panic with
+        // "stack is seeded with a root before body text". The preamble must
+        // be collected into a leading "Document" node instead.
+        let paras = vec![
+            Paragraph::body("This document defines the policy."),
+            Paragraph::body("It applies to all teams."),
+            Paragraph::heading(1, "Scope"),
+            Paragraph::body("scope body"),
+        ];
+        let tree = build_tree_from_paragraphs(&paras);
+        // Preamble becomes a leading "Document" node, then the Scope heading.
+        assert_eq!(tree.len(), 2);
+        assert_eq!(tree[0].title, "Document");
+        assert_eq!(
+            tree[0].text.as_deref(),
+            Some("This document defines the policy.\nIt applies to all teams.")
+        );
+        assert_eq!(tree[1].title, "Scope");
+        assert_eq!(tree[1].text.as_deref(), Some("scope body"));
+    }
+
+    #[test]
+    fn body_before_first_heading_preserved_content() {
+        // Preamble content must not be silently dropped.
+        let paras = vec![
+            Paragraph::body("abstract line one"),
+            Paragraph::heading(1, "Chapter"),
+        ];
+        let tree = build_tree_from_paragraphs(&paras);
+        assert_eq!(tree.len(), 2);
+        let doc_text = tree[0].text.as_deref().unwrap_or("");
+        assert!(doc_text.contains("abstract line one"), "preamble lost");
     }
 
     // --- strip_printed_toc tests ---
