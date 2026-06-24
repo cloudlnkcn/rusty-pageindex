@@ -106,19 +106,23 @@ rusty-page-indexer list
 ```
 
 ### 5. Query Index
-Perform semantic search over indexed documents.
+Perform semantic search over indexed documents. **Each query calls the LLM** to navigate the Folder → File → Section tree, so a working model must be configured (`auth`) and the index must already exist (`index` ran on the target).
 
 ```bash
-# Search all repositories
+# Search all repositories (requires having run `index` first)
 rusty-page-indexer query "How does authentication work"
 
 # Path-Scoped Query (Search only specific component/folder)
 # Useful for multi-repo work or filtering to 'backend' only.
 rusty-page-indexer query "auth" --path backend
 
-# Override model for this query (using argument separator)
-rusty-page-indexer query "Explain API" -- --model gpt-4o
+# Override the model for this query (direct flag, no `--` separator needed)
+rusty-page-indexer query "Explain API" --model gpt-4o
 ```
+
+**Query output**: matching sections are printed with their file path, section title, and full text — cite the path+title when referring the user to a source.
+
+**Search quality**: queries work without `--enrich`, but nodes lack summaries and the LLM navigates by title/preview only. Indexing with `--enrich` first (even on a subset of key docs) measurably improves retrieval accuracy.
 
 ### 6. Clean Up Indices
 Remove indexed repositories.
