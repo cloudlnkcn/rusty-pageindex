@@ -15,6 +15,24 @@ pub struct Paragraph {
     pub text: String,
 }
 
+/// An embedded image extracted from a document, ready to send to a vision LLM.
+///
+/// `b64` is the raw base64-encoded image bytes (no `data:` prefix); `mime` is
+/// the MIME type (`"image/jpeg"` or `"image/png"`). Callers assemble the full
+/// `data:{mime};base64,{b64}` data URI when building the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedImage {
+    pub mime: String,
+    pub b64: String,
+}
+
+impl ExtractedImage {
+    /// Build the full data URI suitable for an OpenAI-compatible `image_url`.
+    pub fn data_uri(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.b64)
+    }
+}
+
 impl Paragraph {
     pub fn heading(level: usize, text: impl Into<String>) -> Self {
         Self {
@@ -244,6 +262,21 @@ fn is_toc_line(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::tree::NodeType;
+
+    #[test]
+    fn extracted_image_data_uri() {
+        let img = ExtractedImage {
+            mime: "image/jpeg".into(),
+            b64: "abc123".into(),
+        };
+        assert_eq!(img.data_uri(), "data:image/jpeg;base64,abc123");
+
+        let png = ExtractedImage {
+            mime: "image/png".into(),
+            b64: "".into(),
+        };
+        assert_eq!(png.data_uri(), "data:image/png;base64,");
+    }
 
     #[test]
     fn no_headings_single_document_node() {

@@ -15,10 +15,11 @@
 //! before tree building, shared with the DOCX parser.
 
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::common::{Paragraph, build_tree_from_paragraphs, strip_printed_toc};
+use super::common::{ExtractedImage, Paragraph, build_tree_from_paragraphs, strip_printed_toc};
 use crate::tree::Node;
 
 pub struct PdfParser;
@@ -66,6 +67,145 @@ impl PdfParser {
         let content = pdf_extract::extract_text(path).context("Failed to extract text from PDF")?;
         Ok(content)
     }
+
+    /// Extract embedded images from a PDF, ready to send to a vision LLM.
+    ///
+    /// Walks every page's image XObjects via `lopdf` and returns each as a
+    /// base64-encoded blob with its MIME type:
+    /// - `DCTDecode` (JPEG) → sent as-is (`image/jpeg`).
+    /// - `FlateDecode` (raw pixels) → repackaged into PNG via the `image`
+    ///   crate (`image/png`). Only DeviceRGB / DeviceGray 8-bit are supported;
+    ///   CMYK and other colour spaces are skipped with a log line.
+    /// - `JPXDecode` (JPEG2000) and unsupported filters → skipped.
+    ///
+    /// Pure-Rust, no native deps. Note: this finds images embedded as image
+    /// XObjects — scanned PDFs (where the whole page is one raster) may not be
+    /// captured; whole-page rendering is out of scope here.
+    pub fn extract_images<P: AsRef<Path>>(path: P) -> Result<Vec<ExtractedImage>> {
+        extract_images_inner(path.as_ref())
+    }
+}
+
+/// Backing function so tests can call it with a `&Path` directly.
+fn extract_images_inner(path: &Path) -> Result<Vec<ExtractedImage>> {
+    let doc = lopdf::Document::load(path).with_context(|| {
+        format!(
+            "Failed to load PDF for image extraction: {}",
+            path.display()
+        )
+    })?;
+    let pages = doc.get_pages(); // BTreeMap<u32 (1-based), ObjectId>
+
+    let mut out: Vec<ExtractedImage> = Vec::new();
+    for (_page_num, page_id) in pages {
+        // get_page_images borrows the doc; keep the borrow short.
+        let images = match doc.get_page_images(page_id) {
+            Ok(imgs) => imgs,
+            Err(e) => {
+                tracing::debug!("No images on page {:?}: {}", page_id, e);
+                continue;
+            }
+        };
+        for img in images {
+            // Decide dispatch from the filter list. lopdf always sets
+            // `filters: Some(vec![...])`; an empty vec means an uncompressed
+            // raw image (rare; treat like FlateDecode pixels).
+            let last_filter = img
+                .filters
+                .as_ref()
+                .and_then(|fs| fs.last().map(|s| s.as_str()))
+                .unwrap_or("");
+
+            match last_filter {
+                "DCTDecode" => {
+                    // JPEG bytes, usable as-is.
+                    out.push(ExtractedImage {
+                        mime: "image/jpeg".into(),
+                        b64: base64::engine::general_purpose::STANDARD.encode(img.content),
+                    });
+                }
+                "FlateDecode" | "" => {
+                    // Raw pixel samples — repack into PNG. Re-fetch the stream
+                    // so we can call decompressed_content() (PdfImage.content
+                    // is a borrowed slice of the still-compressed bytes).
+                    match repack_as_png(&doc, &img) {
+                        Ok(b64) => out.push(ExtractedImage {
+                            mime: "image/png".into(),
+                            b64,
+                        }),
+                        Err(e) => {
+                            tracing::warn!(
+                                "Skipped FlateDecode PDF image ({}x{}): {}",
+                                img.width,
+                                img.height,
+                                e
+                            );
+                        }
+                    }
+                }
+                "JPXDecode" => {
+                    tracing::warn!(
+                        "Skipped JPEG2000 PDF image (unsupported by most vision models)"
+                    );
+                }
+                other => {
+                    tracing::warn!("Skipped PDF image with unsupported filter: {other}");
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Decompress a FlateDecode image stream and repackage the raw pixels as a
+/// base64-encoded PNG, honouring the image's colour space and bit depth.
+fn repack_as_png(doc: &lopdf::Document, img: &lopdf::xobject::PdfImage<'_>) -> Result<String> {
+    use image::ImageBuffer;
+
+    // Re-fetch the stream object to decompress (PdfImage.content is raw).
+    let stream = doc
+        .get_object(img.id)
+        .with_context(|| format!("image object {:?} not found", img.id))?
+        .as_stream()
+        .context("image object is not a stream")?;
+    let pixels = stream
+        .decompressed_content()
+        .context("failed to decompress image stream")?;
+
+    let w = img.width as u32;
+    let h = img.height as u32;
+    let cs = img.color_space.as_deref().unwrap_or("DeviceRGB");
+    let bpc = img.bits_per_component.unwrap_or(8) as u32;
+
+    // Only 8-bit RGB and Gray are supported; CMYK needs colour conversion which
+    // is out of scope for the first version.
+    let png_bytes: Vec<u8> = match (cs, bpc) {
+        ("DeviceRGB", 8) => {
+            let buf: ImageBuffer<image::Rgb<u8>, Vec<u8>> =
+                ImageBuffer::from_raw(w, h, pixels).context("RGB pixel buffer size mismatch")?;
+            encode_png(&image::DynamicImage::ImageRgb8(buf))?
+        }
+        ("DeviceGray", 8) => {
+            let buf: ImageBuffer<image::Luma<u8>, Vec<u8>> =
+                ImageBuffer::from_raw(w, h, pixels).context("Gray pixel buffer size mismatch")?;
+            encode_png(&image::DynamicImage::ImageLuma8(buf))?
+        }
+        _ => {
+            anyhow::bail!(
+                "unsupported colour space/bit depth: {cs}/{bpc} (only DeviceRGB/8 and DeviceGray/8)"
+            );
+        }
+    };
+
+    Ok(base64::engine::general_purpose::STANDARD.encode(&png_bytes))
+}
+
+/// Encode a DynamicImage to in-memory PNG bytes.
+fn encode_png(img: &image::DynamicImage) -> Result<Vec<u8>> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png)
+        .context("failed to encode PNG")?;
+    Ok(buf.into_inner())
 }
 
 // ---------------------------------------------------------------------------

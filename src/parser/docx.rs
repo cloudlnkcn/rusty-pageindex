@@ -8,13 +8,14 @@
 //! they use Word heading styles, and fall back to a single-root node otherwise.
 
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 use zip::ZipArchive;
 
-use super::common::{Paragraph, build_tree_from_paragraphs, strip_printed_toc};
+use super::common::{ExtractedImage, Paragraph, build_tree_from_paragraphs, strip_printed_toc};
 use crate::tree::Node;
 
 pub struct DocxParser;
@@ -40,6 +41,57 @@ impl DocxParser {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n"))
+    }
+
+    /// Extract embedded images from a DOCX, ready to send to a vision LLM.
+    ///
+    /// DOCX stores images as separate parts under `word/media/` (image1.png,
+    /// image2.jpeg, ...). We enumerate those, read their bytes, and base64-
+    /// encode them with the MIME type inferred from the extension. No position
+    /// mapping to `<w:drawing>` is performed — every image is returned, in
+    /// archive order. Vector/unsupported formats (emf, wmf, tiff) are skipped
+    /// with a log line; only png/jpeg are supported (the formats vision models
+    /// reliably accept).
+    pub fn extract_images<P: AsRef<Path>>(path: P) -> Result<Vec<ExtractedImage>> {
+        let file = std::fs::File::open(path.as_ref())
+            .with_context(|| format!("Failed to open DOCX: {}", path.as_ref().display()))?;
+        let mut archive = ZipArchive::new(file).with_context(|| {
+            format!("Not a valid DOCX/ZIP archive: {}", path.as_ref().display())
+        })?;
+
+        let mut out: Vec<ExtractedImage> = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = match archive.by_index(i) {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let name = entry.name().to_string();
+            if !name.starts_with("word/media/") {
+                continue;
+            }
+            let mime = match name
+                .rsplit('.')
+                .next()
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("png") => "image/png",
+                Some("jpg") | Some("jpeg") => "image/jpeg",
+                other => {
+                    tracing::debug!("Skipping non-raster DOCX media part {name} ({other:?})");
+                    continue;
+                }
+            };
+            let mut bytes = Vec::new();
+            if entry.read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            out.push(ExtractedImage {
+                mime: mime.to_string(),
+                b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            });
+        }
+        Ok(out)
     }
 }
 

@@ -97,6 +97,9 @@ rusty-page-indexer index ./my-project --force
 
 # Preview what would be indexed
 rusty-page-indexer index ./my-project --dry-run
+
+# Describe embedded images (PDF/DOCX) with a vision LLM at index time
+rusty-page-indexer index ./my-project --vision --vision-model qwen2.5vl:7b
 ```
 
 ### Managing Multiple Repositories
@@ -201,6 +204,24 @@ rusty-page-indexer auth --api-key "your-key" --api-base "https://api.groq.com/op
 ```
 
 **Recommendation**: Use `gpt-4o-mini` for remote or `llama3.2` for local. Add `--enrich` during indexing for better search quality.
+
+### 🖼️ Image Recognition (vision models)
+
+`--vision` extracts embedded images from PDF/DOCX files and describes each with a vision-capable LLM at index time, so charts, diagrams, and figures become searchable text. Descriptions are stored as a section under the file — they flow through the same enrichment and search pipeline as body text, so queries like "sales chart" or "ER diagram" can match them.
+
+```bash
+# Local via Ollama (recommended for free, private runs)
+ollama pull qwen2.5vl:7b
+rusty-page-indexer auth --api-key "ollama" --api-base "http://localhost:11434/v1"
+rusty-page-indexer index ./docs --vision --vision-model qwen2.5vl:7b
+
+# Or via any OpenAI-compatible vision endpoint (DashScope, GPT-4o, ...)
+RINDEX_VISION_MODEL="gpt-4o" rusty-page-indexer index ./docs --vision
+```
+
+Vision is **off by default** (it costs tokens and needs a vision model). Configure the model with `--vision-model`, `RINDEX_VISION_MODEL`, or the `vision_model` config field.
+
+**Supported**: JPEG images and DeviceRGB/DeviceGray 8-bit PNG images embedded in PDFs; PNG/JPEG media parts in DOCX. **Not supported in this release**: whole-page rendering of scanned PDFs, CMYK images, and JPEG2000 (most vision models reject these) — unsupported images are skipped with a log line. Scanned PDFs still need an OCR/render step (e.g. `pdftoppm` + a vision pass) which is out of scope here.
 
 ---
 

@@ -223,6 +223,60 @@ fn odt_invalid_zip_errors() {
 }
 
 // ---------------------------------------------------------------------------
+// DOCX image extraction
+// ---------------------------------------------------------------------------
+
+// A minimal 1x1 transparent PNG (67 bytes) — valid PNG the vision path must
+// accept. Generated once; hardcoded so the test has no image-tool dependency.
+const MIN_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR chunk header
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, // RGBA, CRC
+    0x89, 0x00, 0x00, 0x00, 0x0B, 0x49, 0x44, 0x41, // IDAT
+    0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn docx_extracts_embedded_images() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("with_image.docx");
+    // A DOCX is a ZIP; put a minimal document.xml plus a media part.
+    write_zip(
+        &path,
+        &[
+            ("word/document.xml", DOCX_NO_HEADINGS.as_bytes()),
+            ("word/media/image1.png", MIN_PNG),
+            ("word/media/image2.png", MIN_PNG),
+            // Non-image media must be skipped without error.
+            ("word/media/diagram.emf", b"emf-bytes"),
+        ],
+    );
+
+    let images = DocxParser::extract_images(&path).unwrap();
+    // Two PNGs extracted, EMF skipped.
+    assert_eq!(images.len(), 2, "expected 2 images, got {}", images.len());
+    assert!(images.iter().all(|i| i.mime == "image/png"));
+    // Each data URI must be a valid base64 data URL.
+    for img in &images {
+        let uri = img.data_uri();
+        assert!(uri.starts_with("data:image/png;base64,"));
+        assert!(uri.len() > "data:image/png;base64,".len());
+    }
+}
+
+#[test]
+fn docx_no_images_returns_empty() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("no_image.docx");
+    write_zip(&path, &[("word/document.xml", DOCX_NO_HEADINGS.as_bytes())]);
+
+    let images = DocxParser::extract_images(&path).unwrap();
+    assert!(images.is_empty(), "expected no images");
+}
+
+// ---------------------------------------------------------------------------
 // Legacy .doc
 // ---------------------------------------------------------------------------
 

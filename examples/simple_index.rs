@@ -32,8 +32,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Attempting dry-run index of: {:?}", path);
 
     // 3. Call the indexer API
-    // dry_run = true, force = false, enrich = false
-    indexer::run_index(path, false, false, true, config).await?;
+    // dry_run = true, force = false, enrich = false, vision = false
+    indexer::run_index(path, false, false, true, false, config).await?;
 
     println!("✅ API call completed successfully.");
     Ok(())

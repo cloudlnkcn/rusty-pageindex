@@ -71,6 +71,12 @@ enum Commands {
         /// Show what would be indexed without performing LLM operations
         #[arg(long)]
         dry_run: bool,
+        /// Describe embedded images (PDF/DOCX) with a vision LLM at index time
+        #[arg(long)]
+        vision: bool,
+        /// Vision model to use for --vision (overrides config / RINDEX_VISION_MODEL)
+        #[arg(long)]
+        vision_model: Option<String>,
     },
     /// 🔍 Query the index (reasoning-based search)
     Query {
@@ -178,7 +184,9 @@ async fn main() -> Result<()> {
             force,
             enrich,
             dry_run,
-        } => handle_index(path, force, enrich, dry_run, config).await?,
+            vision,
+            vision_model,
+        } => handle_index(path, force, enrich, dry_run, vision, vision_model, config).await?,
         Commands::Query { query, path, model } => handle_query(query, path, model, config).await?,
         Commands::List => handle_list().await?,
         Commands::Clean { target, all } => handle_clean(target, all).await?,
@@ -275,7 +283,9 @@ async fn handle_index(
     force: bool,
     enrich: bool,
     dry_run: bool,
-    config: config::Config,
+    vision: bool,
+    vision_model: Option<String>,
+    mut config: config::Config,
 ) -> Result<()> {
     // Only require API key if enriching (needs LLM calls)
     if enrich && config.openai_api_key.is_empty() {
@@ -284,6 +294,11 @@ async fn handle_index(
             "❌".red(),
             "auth".bold().cyan()
         );
+    }
+    // --vision-model flag overrides config (and the RINDEX_VISION_MODEL env
+    // var, which load_config already folded in).
+    if let Some(m) = vision_model {
+        config.vision_model = Some(m);
     }
 
     if dry_run {
@@ -296,7 +311,7 @@ async fn handle_index(
         );
     }
 
-    indexer::run_index(path, force, enrich, dry_run, config).await?;
+    indexer::run_index(path, force, enrich, dry_run, vision, config).await?;
     Ok(())
 }
 

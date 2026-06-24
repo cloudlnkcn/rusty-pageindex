@@ -1,8 +1,10 @@
 use anyhow::{Result, anyhow};
 use async_openai::error::OpenAIError;
 use async_openai::types::chat::{
+    ChatCompletionRequestMessageContentPartImageArgs, ChatCompletionRequestMessageContentPartText,
     ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestUserMessageArgs,
-    CreateChatCompletionRequestArgs, ResponseFormat,
+    ChatCompletionRequestUserMessageContent, CreateChatCompletionRequestArgs, ImageUrl,
+    ResponseFormat,
 };
 use async_openai::{Client, config::OpenAIConfig};
 use rand::Rng;
@@ -205,6 +207,86 @@ impl LlmClient {
         result.map(|content| strip_thoughts(&content))
     }
 
+    /// Send a vision chat completion: the prompt plus one or more images.
+    ///
+    /// Builds an `Array` content message (text part + image parts as
+    /// `data:` URIs). Reuses the same retry/backoff/timeout/usage-accumulation
+    /// path as [`query`](Self::query). JSON mode is intentionally OFF here —
+    /// free-text image descriptions serve the index better than a constrained
+    /// JSON object, and many vision endpoints reject `response_format`.
+    pub async fn query_vision(
+        &self,
+        model: &str,
+        system: &str,
+        prompt: &str,
+        images: &[crate::parser::common::ExtractedImage],
+    ) -> Result<String> {
+        use async_openai::types::chat::ChatCompletionRequestUserMessageContentPart;
+
+        // Build the array content: one text part, then one image part per image.
+        let mut parts: Vec<ChatCompletionRequestUserMessageContentPart> =
+            Vec::with_capacity(1 + images.len());
+        parts.push(
+            ChatCompletionRequestMessageContentPartText {
+                text: prompt.to_string(),
+            }
+            .into(),
+        );
+        for img in images {
+            let image_part = ChatCompletionRequestMessageContentPartImageArgs::default()
+                .image_url(ImageUrl {
+                    url: img.data_uri(),
+                    detail: None,
+                })
+                .build()
+                .map_err(|e| anyhow!("failed to build image content part: {e}"))?;
+            parts.push(image_part.into());
+        }
+        let content = ChatCompletionRequestUserMessageContent::Array(parts);
+
+        let _permit = self.semaphore.acquire().await?;
+        let max_attempts = self.settings.max_retries.saturating_add(1);
+        let timeout_dur = Duration::from_secs(self.settings.request_timeout);
+
+        let mut last_err: Option<anyhow::Error> = None;
+        for attempt in 0..max_attempts {
+            match self
+                .single_attempt(model, system, content.clone(), false, timeout_dur)
+                .await
+            {
+                Ok(reply) => return Ok(strip_thoughts(&reply)),
+                Err(err) => {
+                    let classification = classify(&err);
+                    tracing::debug!(
+                        attempt,
+                        max_attempts,
+                        classification = ?classification,
+                        error = %err,
+                        "vision attempt failed"
+                    );
+                    let is_last = attempt + 1 >= max_attempts;
+                    match classification {
+                        Retryable::Fatal | Retryable::JsonUnsupported => {
+                            last_err = Some(self.format_api_error(err, model));
+                            break;
+                        }
+                        Retryable::Retry if !is_last => {
+                            let backoff = backoff_for(attempt);
+                            tracing::info!(?backoff, "Transient vision failure; backing off");
+                            tokio::time::sleep(backoff).await;
+                            continue;
+                        }
+                        Retryable::Retry => {
+                            last_err = Some(self.format_api_error(err, model));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("vision query failed without a captured error")))
+    }
+
     /// Inner retry loop. On give-up, returns the original error plus the
     /// reason so the caller can decide whether to try a JSON-disabled retry.
     async fn query_with_retries(
@@ -219,7 +301,13 @@ impl LlmClient {
 
         for attempt in 0..max_attempts {
             match self
-                .single_attempt(model, system, &user, json_mode, timeout_dur)
+                .single_attempt(
+                    model,
+                    system,
+                    ChatCompletionRequestUserMessageContent::Text(user.clone()),
+                    json_mode,
+                    timeout_dur,
+                )
                 .await
             {
                 Ok(resp) => return Ok(resp),
@@ -262,11 +350,14 @@ impl LlmClient {
     }
 
     /// One HTTP attempt. Returns the assistant content string on success.
+    ///
+    /// `user_content` lets callers pass either a plain `Text(...)` string
+    /// (normal text queries) or an `Array(...)` of text + image parts (vision).
     async fn single_attempt(
         &self,
         model: &str,
         system: &str,
-        user: &str,
+        user_content: ChatCompletionRequestUserMessageContent,
         json_mode: bool,
         timeout_dur: Duration,
     ) -> std::result::Result<String, OpenAIError> {
@@ -274,7 +365,7 @@ impl LlmClient {
             .content(system)
             .build()?;
         let user_msg = ChatCompletionRequestUserMessageArgs::default()
-            .content(user)
+            .content(user_content)
             .build()?;
 
         let mut builder = CreateChatCompletionRequestArgs::default();

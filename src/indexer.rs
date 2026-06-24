@@ -1,4 +1,4 @@
-use crate::{config, generator, llm, manifest, tree};
+use crate::{config, generator, llm, manifest, parser::common::ExtractedImage, tree};
 use anyhow::Result;
 use colored::*;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -11,6 +11,9 @@ struct ParsedFile {
     relative_path: String,
     hash: String,
     nodes: Vec<tree::Node>,
+    /// Embedded images extracted for vision-based description (only populated
+    /// when `vision` is enabled, and only for PDF/DOCX).
+    images: Vec<ExtractedImage>,
 }
 
 pub async fn run_index(
@@ -18,6 +21,7 @@ pub async fn run_index(
     force: bool,
     enrich: bool,
     dry_run: bool,
+    vision: bool,
     config: config::Config,
 ) -> Result<()> {
     let config_dir = config::get_config_dir();
@@ -115,11 +119,38 @@ pub async fn run_index(
                 }
             };
 
+            // Extract embedded images when vision is enabled (PDF/DOCX only).
+            let images = if vision {
+                match extract_images_for(file_path) {
+                    Ok(imgs) => {
+                        if !imgs.is_empty() {
+                            tracing::info!(
+                                "Extracted {} image(s) from {}",
+                                imgs.len(),
+                                file_path.display()
+                            );
+                        }
+                        imgs
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Image extraction failed for {}: {}",
+                            file_path.display(),
+                            e
+                        );
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+
             pb.inc(1);
             Some(ParsedFile {
                 relative_path,
                 hash: current_hash,
                 nodes,
+                images,
             })
         })
         .collect();
@@ -144,6 +175,114 @@ pub async fn run_index(
             &parsed.nodes,
             &mut node_counter,
         );
+    }
+
+    // Phase 2.5: Vision-based image descriptions (if enabled).
+    // For each file with extracted images, ask the vision model to describe
+    // them, then attach the descriptions as a child section so they flow into
+    // the same enrich/search pipeline as the body text.
+    let vision_model = config.vision_model.clone().or_else(|| {
+        std::env::var("RINDEX_VISION_MODEL")
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
+
+    if vision {
+        let Some(model) = vision_model.as_deref() else {
+            anyhow::bail!(
+                "{} Vision enabled but no model set. \
+                 Configure with --vision-model <NAME>, RINDEX_VISION_MODEL, or config.toml.",
+                "❌".red()
+            );
+        };
+
+        let files_with_images: Vec<&ParsedFile> = parsed_files
+            .iter()
+            .filter(|p| !p.images.is_empty())
+            .collect();
+        if !files_with_images.is_empty() {
+            println!(
+                "{} Describing {} image group(s) with {}...",
+                "🖼️".green(),
+                files_with_images.len().to_string().bold(),
+                model.cyan()
+            );
+
+            if config.openai_api_key.is_empty() {
+                anyhow::bail!(
+                    "{} Vision requires an API key — run `auth` first.",
+                    "❌".red()
+                );
+            }
+
+            let vision_client = llm::LlmClient::new(
+                config.openai_api_key.clone(),
+                config.openai_api_base.clone(),
+                config::LlmSettings::from_config(&config),
+            );
+
+            let vpb = ProgressBar::new(files_with_images.len() as u64);
+            vpb.set_style(
+                ProgressStyle::default_bar()
+                    .template("{spinner:.cyan} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} {msg}")?
+                    .progress_chars("#>-"),
+            );
+            vpb.set_message("Describing images...");
+
+            // Build a lookup so we can attach descriptions to the right file node
+            // after the tree is built. Keyed by relative_path.
+            let mut descriptions_by_path: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+
+            for parsed in &files_with_images {
+                vpb.set_message(parsed.relative_path.clone());
+                let desc = vision_client
+                    .query_vision(
+                        model,
+                        "You describe images for a document index. Be concise and factual.",
+                        "Describe this image for a document index. Focus on charts, diagrams, \
+                         tables, visible text, and key visual content. 1-2 sentences.",
+                        &parsed.images,
+                    )
+                    .await;
+                match desc {
+                    Ok(text) if !text.trim().is_empty() => {
+                        descriptions_by_path.insert(parsed.relative_path.clone(), text);
+                    }
+                    Ok(_) => {
+                        tracing::warn!("Empty vision description for {}", parsed.relative_path);
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "\n{} Vision failed for {}: {}",
+                            "⚠".yellow(),
+                            parsed.relative_path,
+                            e
+                        );
+                    }
+                }
+                vpb.inc(1);
+            }
+            vpb.finish_with_message("Image descriptions done");
+
+            // Report vision token usage.
+            let (p, c, t, r) = vision_client.usage_summary();
+            if r > 0 {
+                eprintln!(
+                    "{} Vision usage: {} prompt + {} completion = {} tokens across {} requests",
+                    "📊".green(),
+                    p.to_string().bold(),
+                    c.to_string().bold(),
+                    t.to_string().bold(),
+                    r.to_string().bold(),
+                );
+            }
+
+            // Attach each description as a child section under its file node.
+            attach_image_descriptions(&mut root, &descriptions_by_path, &mut node_counter);
+        } else {
+            println!("{} No embedded images found to describe.", "🖼️".green());
+        }
     }
 
     // Phase 3: LLM enrichment (if enabled) - async for I/O bound operations
@@ -252,6 +391,43 @@ fn parse_file_sync(path: &Path) -> Result<Vec<tree::Node>> {
         "odt" => crate::parser::odt::OdtParser::parse_to_tree(path),
         "doc" => crate::parser::doc::DocParser::parse_to_tree(path),
         _ => anyhow::bail!("Unsupported file type: {}", extension),
+    }
+}
+
+/// Extract embedded images from a file, dispatching by extension. Returns an
+/// empty vec for formats with no image support (md/odt/doc) — only PDF/DOCX
+/// carry extractable embedded images today.
+fn extract_images_for(path: &Path) -> Result<Vec<ExtractedImage>> {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    match ext {
+        "pdf" => crate::parser::pdf::PdfParser::extract_images(path),
+        "docx" => crate::parser::docx::DocxParser::extract_images(path),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Recursively walk the tree and, for every File node whose `path` matches a
+/// key in `descriptions`, add a child Section holding the image description.
+/// This lets the description flow through enrich/search like body text.
+fn attach_image_descriptions(
+    node: &mut tree::Node,
+    descriptions: &std::collections::HashMap<String, String>,
+    counter: &mut u32,
+) {
+    // File nodes carry their relative path in `path`; match it against the
+    // description map. (insert_file_into_tree stores relative_path there.)
+    if node.node_type == tree::NodeType::File
+        && let Some(rel_path) = &node.path
+        && let Some(desc) = descriptions.get(rel_path)
+    {
+        *counter += 1;
+        let mut section =
+            tree::Node::new("Image descriptions".to_string(), format!("{:04}", counter));
+        section.text = Some(desc.clone());
+        node.nodes.push(section);
+    }
+    for child in &mut node.nodes {
+        attach_image_descriptions(child, descriptions, counter);
     }
 }
 

@@ -24,6 +24,10 @@ pub struct Config {
     /// Max concurrent in-flight LLM requests. None = default.
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    /// Vision model used by `--vision` to describe images (e.g. qwen2.5vl:7b).
+    /// None = vision disabled / use RINDEX_VISION_MODEL env var.
+    #[serde(default)]
+    pub vision_model: Option<String>,
 }
 
 impl Default for Config {
@@ -35,6 +39,7 @@ impl Default for Config {
             max_retries: None,
             request_timeout: None,
             max_concurrency: None,
+            vision_model: None,
         }
     }
 }
@@ -123,6 +128,11 @@ pub fn load_config() -> Result<Config> {
         && let Ok(n) = v.parse::<u32>()
     {
         config.max_concurrency = Some(n);
+    }
+    if let Ok(v) = std::env::var("RINDEX_VISION_MODEL")
+        && !v.is_empty()
+    {
+        config.vision_model = Some(v);
     }
 
     Ok(config)
