@@ -1,7 +1,7 @@
 ---
 name: rusty-page-indexer
-description: High-performance semantic indexing and retrieval of local PDF, Markdown, DOCX, and ODT files with multi-repo support.
-version: 0.6.0
+description: High-performance semantic indexing and retrieval of local PDF, Markdown, DOCX, and ODT files with multi-repo support, PDF outline hierarchy, header/footer denoising, and optional vision-based image recognition.
+version: 0.7.0
 author: Algiras
 license: MIT
 ---
@@ -23,6 +23,10 @@ Standard RAG often slices documents into arbitrary chunks, losing context. `rust
 - **Parallel processing**: Fast indexing with Rayon
 - **Unified tree structure**: Folder -> File -> Section hierarchy
 - **Multi-format support**: PDF, Markdown, DOCX, ODT (plus best-effort legacy .doc)
+- **PDF intelligence**: Builds hierarchy from embedded outline (bookmarks); strips repeated headers/footers and printed tables of contents automatically
+- **Vision image recognition**: Describe embedded PDF/DOCX images (charts, diagrams) with a vision LLM at index time (`--vision`), making figures searchable
+- **Resilient LLM layer**: Built-in system prompts + JSON response mode, retry with exponential backoff on transient errors, reasoning-model `<think>` stripping, token-usage reporting
+- **Env-var config**: `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `RINDEX_MODEL` / `RINDEX_VISION_MODEL` (and tuning: `RINDEX_MAX_RETRIES`, `RINDEX_REQUEST_TIMEOUT`, `RINDEX_MAX_CONCURRENCY`)
 - **Model flexibility**: Works with OpenAI, Ollama, and OpenAI-compatible APIs
 
 ## Commands
@@ -78,12 +82,17 @@ rusty-page-indexer index <path>
 # With LLM-generated summaries (higher quality, slower)
 rusty-page-indexer index <path> --enrich
 
+# Describe embedded images (PDF/DOCX) with a vision LLM at index time
+rusty-page-indexer index <path> --vision --vision-model qwen2.5vl:7b
+
 # Two-Phase Strategy (Recommended)
 # 1. Index the whole folder quickly for structure
 rusty-page-indexer index ./projects
 # 2. Enrich only the critical "Holy Grail" docs (specs/manuals)
 rusty-page-indexer index ./projects/docs/architecture_spec.md --enrich
 ```
+
+**Vision (`--vision`)**: extracts embedded images from PDF/DOCX files and describes each with a vision-capable LLM at index time, so charts/diagrams/figures become searchable text. Descriptions are stored as a section under the file and flow through the normal enrich/search pipeline. Off by default (costs tokens + needs a vision model). Set the model with `--vision-model`, `RINDEX_VISION_MODEL`, or the `vision_model` config field. Supports JPEG and DeviceRGB/DeviceGray 8-bit PNG; CMYK/JPEG2000/EMF and whole-page scanned-PDF rendering are skipped (documented limits).
 
 > [!TIP]
 > Use `--enrich` sparingly on large folders. Index generally first, then enrich specific key files for deep reasoning.
@@ -147,6 +156,15 @@ rusty-page-indexer info
 | `mistral:7b` | 7B | Fast and capable |
 | `qwen2.5:7b` | 7B | Reliable |
 
+### Vision Models (for `--vision`)
+| Model | Via | Notes |
+|-------|-----|-------|
+| `qwen2.5vl:7b` | Ollama (`ollama pull qwen2.5vl:7b`) | Recommended for local image description ⭐ |
+| `gpt-4o` | OpenAI / compatible | High quality, paid |
+| `qwen2.5-vl-7b-instruct` | DashScope compatible-mode | Aliyun-hosted |
+
+Vision calls go through the same OpenAI-compatible `/v1/chat/completions` endpoint using `image_url` data-URI content parts, so any endpoint supporting that works.
+
 ## Troubleshooting
 
 The tool provides detailed error messages:
@@ -182,6 +200,8 @@ rusty-page-indexer list
 ## Storage Location
 
 All data is stored in `~/.rusty-page-indexer/`:
-- `config.toml` - API credentials and default model
+- `config.toml` - API credentials, default/vision model, retry/concurrency tuning
 - `manifest.json` - Index registry
 - `indices/` - Tree index files
+
+**Environment variables** override `config.toml` (a `.env` file is also loaded automatically): `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `RINDEX_MODEL`, `RINDEX_VISION_MODEL`, `RINDEX_MAX_RETRIES`, `RINDEX_REQUEST_TIMEOUT`, `RINDEX_MAX_CONCURRENCY`.
