@@ -132,6 +132,114 @@ fn join_body(paragraphs: &[Paragraph]) -> String {
         .join("\n")
 }
 
+/// Minimum number of consecutive TOC-style lines required to treat a block as
+/// a printed table of contents (and drop it). 3 is high enough to avoid
+/// dropping a stray "see page 12" reference, low enough to catch short TOCs.
+const TOC_MIN_RUN: usize = 3;
+
+/// Remove printed tables of contents from a paragraph list, in place.
+///
+/// A printed TOC is a run of consecutive paragraphs shaped like
+/// `Title .... page` (dot leaders, tab-aligned, or "Title - page"). We detect
+/// runs of `>= TOC_MIN_RUN` such paragraphs and drop them. Real headings are
+/// safe — they have no trailing page number, so they don't match the pattern.
+///
+/// This runs *before* `build_tree_from_paragraphs` and is shared by the PDF
+/// and DOCX parsers (both can carry a printed TOC in the body text).
+pub fn strip_printed_toc(paragraphs: &mut Vec<Paragraph>) {
+    if paragraphs.len() < TOC_MIN_RUN {
+        return;
+    }
+
+    // First, find which indices look like TOC lines. A TOC line is a body
+    // paragraph (no heading level) whose trimmed text matches the leader+page
+    // pattern. We deliberately exclude heading paragraphs so a sequence of
+    // real headings is never mistaken for a TOC.
+    let looks_like_toc: Vec<bool> = paragraphs
+        .iter()
+        .map(|p| p.heading_level.is_none() && is_toc_line(&p.text))
+        .collect();
+
+    // Collect index ranges that are runs of >= TOC_MIN_RUN consecutive TOC
+    // lines, then drop them (highest index first to keep indices stable).
+    let mut to_remove: Vec<usize> = Vec::new();
+    let mut run_start: Option<usize> = None;
+    let mut run_len = 0usize;
+
+    let flush_run = |start: Option<usize>, len: usize, to_remove: &mut Vec<usize>| {
+        if len >= TOC_MIN_RUN
+            && let Some(s) = start
+        {
+            for i in s..s + len {
+                to_remove.push(i);
+            }
+        }
+    };
+
+    for (i, &is_toc) in looks_like_toc.iter().enumerate() {
+        if is_toc {
+            if run_start.is_none() {
+                run_start = Some(i);
+                run_len = 0;
+            }
+            run_len += 1;
+        } else {
+            flush_run(run_start, run_len, &mut to_remove);
+            run_start = None;
+            run_len = 0;
+        }
+    }
+    flush_run(run_start, run_len, &mut to_remove);
+
+    // Remove in reverse so earlier indices stay valid.
+    for i in to_remove.into_iter().rev() {
+        paragraphs.remove(i);
+    }
+}
+
+/// Does this line look like a printed-TOC entry? Matches:
+///   "Title ........ 12"   (dot leaders)
+///   "Title\t\t12"         (tab-aligned)
+///   "Title - 12"          (dash separator)
+///   "Title 12"            (whitespace + page number, but only if the title
+///                          part has enough content to avoid matching every
+///                          short numeric line)
+fn is_toc_line(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+
+    // Must END with a 1-4 digit page number (TOC entries always do).
+    // Split off the trailing number.
+    let last_tok = t.rsplit(|c: char| c.is_whitespace() || c == '.' || c == '\t');
+    let page_num = last_tok.clone().next();
+    let Some(num) = page_num else { return false };
+    if num.len() > 4 || !num.chars().all(|c| c.is_ascii_digit()) || num.is_empty() {
+        return false;
+    }
+
+    // Require a leader/separator between the title and the number:
+    //   - runs of dots (....), tabs (\t+), or a dash surrounded by spaces
+    //     -> classic TOC alignment
+    //   - OR the remainder before the number is "long enough" (>= 3 chars)
+    //     to be a real title, to avoid matching stray "see 12" lines.
+    let before_num_len = t.len() - num.len();
+    let before = t[..before_num_len].trim_end_matches([' ', '.', '\t', '-']);
+    if before.len() < 3 {
+        return false;
+    }
+
+    // Strong signal: explicit leader (dots or tabs) right before the number.
+    // Trim trailing whitespace first so "Title......... 12" (trailing space
+    // before the page number) is still recognised as dot-led.
+    let leader_region = t[..before_num_len].trim_end_matches(' ');
+    leader_region.ends_with("...")
+        || leader_region.ends_with('\t')
+        || leader_region.ends_with(" -")
+        || leader_region.ends_with(" —")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +280,98 @@ mod tests {
         let paras = vec![Paragraph::heading(1, "T"), Paragraph::body("x")];
         let tree = build_tree_from_paragraphs(&paras);
         assert_eq!(tree[0].node_type, NodeType::Section);
+    }
+
+    // --- strip_printed_toc tests ---
+
+    #[test]
+    fn toc_detection_dot_leaders() {
+        let mut paras = vec![
+            Paragraph::body("Introduction .......... 1"),
+            Paragraph::body("Background ............ 5"),
+            Paragraph::body("Methods ............... 12"),
+            Paragraph::body("Conclusion ............ 20"),
+            Paragraph::heading(1, "Introduction"),
+            Paragraph::body("Real body text here."),
+        ];
+        strip_printed_toc(&mut paras);
+        // 4 TOC lines dropped, heading + body kept.
+        assert_eq!(paras.len(), 2);
+        assert_eq!(paras[0].text, "Introduction");
+        assert_eq!(paras[0].heading_level, Some(1));
+        assert_eq!(paras[1].text, "Real body text here.");
+    }
+
+    #[test]
+    fn toc_detection_tab_aligned() {
+        let mut paras = vec![
+            Paragraph::body("Chapter 1\t3"),
+            Paragraph::body("Chapter 2\t8"),
+            Paragraph::body("Chapter 3\t15"),
+        ];
+        strip_printed_toc(&mut paras);
+        assert!(paras.is_empty(), "tab-aligned TOC should be dropped");
+    }
+
+    #[test]
+    fn toc_detection_dash_separator() {
+        let mut paras = vec![
+            Paragraph::body("Setup - 4"),
+            Paragraph::body("Usage - 9"),
+            Paragraph::body("Troubleshooting - 17"),
+        ];
+        strip_printed_toc(&mut paras);
+        assert!(paras.is_empty(), "dash TOC should be dropped");
+    }
+
+    #[test]
+    fn toc_not_dropped_when_too_few_lines() {
+        // Only 2 matching lines — below TOC_MIN_RUN, so kept.
+        let mut paras = vec![
+            Paragraph::body("Intro .......... 1"),
+            Paragraph::body("Methods ....... 12"),
+            Paragraph::body("This is real content."),
+        ];
+        strip_printed_toc(&mut paras);
+        assert_eq!(paras.len(), 3, "short run must not be dropped");
+    }
+
+    #[test]
+    fn toc_real_headings_preserved() {
+        // Headings have no trailing page number -> never match.
+        let mut paras = vec![
+            Paragraph::heading(1, "Chapter One"),
+            Paragraph::heading(1, "Chapter Two"),
+            Paragraph::heading(1, "Chapter Three"),
+            Paragraph::body("body"),
+        ];
+        strip_printed_toc(&mut paras);
+        assert_eq!(paras.len(), 4, "headings must never be dropped");
+    }
+
+    #[test]
+    fn toc_preserves_surrounding_content() {
+        let mut paras = vec![
+            Paragraph::body("Preface text."),
+            Paragraph::body("Chapter 1 .......... 1"),
+            Paragraph::body("Chapter 2 .......... 5"),
+            Paragraph::body("Chapter 3 .......... 12"),
+            Paragraph::heading(1, "Chapter 1"),
+            Paragraph::body("First chapter body."),
+        ];
+        strip_printed_toc(&mut paras);
+        assert_eq!(paras.len(), 3);
+        assert_eq!(paras[0].text, "Preface text.");
+        assert_eq!(paras[1].text, "Chapter 1");
+        assert_eq!(paras[2].text, "First chapter body.");
+    }
+
+    #[test]
+    fn toc_is_toc_line_false_positives() {
+        // Lines that should NOT be treated as TOC entries.
+        assert!(!is_toc_line("See section 3 for details.")); // number not at end
+        assert!(!is_toc_line("12")); // too short, no title
+        assert!(!is_toc_line("Chapter")); // no number
+        assert!(!is_toc_line("The answer is 42")); // no leader
     }
 }

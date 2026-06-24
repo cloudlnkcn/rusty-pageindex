@@ -234,8 +234,15 @@ The unified tree structure allows the LLM to see file names within folders, maki
 - Headerless files auto-create a "Document" node with full content
 
 ### PDF (`.pdf`)
-- Extracts text using `pdf-extract`
-- Creates single root node with document text
+- Extracts text per-page using `pdf-extract`; reads the embedded outline
+  (bookmarks) via `lopdf` to build a real Folder → File → Section hierarchy when
+  one exists — same structure as Markdown/DOCX
+- PDFs without an outline fall back to a single root node
+- **Header/footer denoising**: lines that repeat across ≥50% of pages (page
+  numbers, running headers, copyright strings) are detected and stripped, since
+  `pdf-extract` mixes them into the body
+- **Printed TOC removal**: a printed table-of-contents page (lines like
+  `Introduction .......... 1`) is detected and dropped before indexing
 - Works best with text-based PDFs (not scanned images)
 
 ### DOCX (`.docx`)
@@ -244,6 +251,9 @@ The unified tree structure allows the LLM to see file names within folders, maki
   like `标题 1`, `Titre 1`) plus `outlineLvl`, producing a real
   Folder → File → Section hierarchy — same as Markdown
 - Documents without heading styles fall back to a single root node with full text
+- Headers and footers are naturally excluded (they live in separate ZIP parts
+  the parser never reads), so they never pollute the index
+- Printed tables of contents are detected and dropped, same as PDF
 
 ### ODT (`.odt`)
 - Parses LibreOffice / OpenOffice Writer documents (`content.xml`)

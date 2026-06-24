@@ -115,6 +115,42 @@ fn docx_recognises_outline_level() {
     assert_eq!(tree[0].text.as_deref(), Some("Body under title."));
 }
 
+const DOCX_WITH_PRINTED_TOC: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Introduction .......... 1</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Background ............ 5</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Methods ............... 12</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Conclusion ............ 20</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r></w:p>
+    <w:p><w:r><w:t>This is the real first chapter body.</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+
+#[test]
+fn docx_strips_printed_table_of_contents() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("with_toc.docx");
+    write_zip(
+        &path,
+        &[("word/document.xml", DOCX_WITH_PRINTED_TOC.as_bytes())],
+    );
+
+    let tree = DocxParser::parse_to_tree(&path).unwrap();
+    // The 4 TOC lines (dot-leader + page number) must be dropped; only the
+    // "Introduction" heading and its real body remain.
+    assert_eq!(tree.len(), 1, "one heading after TOC strip");
+    assert_eq!(tree[0].title, "Introduction");
+    let text = tree[0].text.as_deref().unwrap();
+    assert!(text.contains("real first chapter body"));
+    // The TOC page numbers must NOT appear anywhere in the tree.
+    let whole = serde_json::to_string(&tree).unwrap();
+    assert!(
+        !whole.contains("..........") && !whole.contains("Conclusion ............"),
+        "TOC entries leaked into tree: {whole}"
+    );
+}
+
 #[test]
 fn docx_invalid_zip_errors() {
     let dir = tempdir().unwrap();

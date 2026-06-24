@@ -242,18 +242,7 @@ fn parse_file_sync(path: &Path) -> Result<Vec<tree::Node>> {
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
 
     match extension {
-        "pdf" => {
-            let text = crate::parser::pdf::PdfParser::extract_text(path)?;
-            let mut root = tree::Node::new(
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into(),
-                "root".to_string(),
-            );
-            root.text = Some(text);
-            Ok(vec![root])
-        }
+        "pdf" => crate::parser::pdf::PdfParser::parse_to_tree(path),
         "md" => {
             let content = std::fs::read_to_string(path)?;
             let tree = crate::parser::md::MarkdownParser::parse_to_tree(&content);

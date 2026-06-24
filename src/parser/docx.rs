@@ -14,7 +14,7 @@ use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 use zip::ZipArchive;
 
-use super::common::{Paragraph, build_tree_from_paragraphs};
+use super::common::{Paragraph, build_tree_from_paragraphs, strip_printed_toc};
 use crate::tree::Node;
 
 pub struct DocxParser;
@@ -23,7 +23,10 @@ impl DocxParser {
     /// Parse a DOCX file into a hierarchical node tree.
     pub fn parse_to_tree<P: AsRef<Path>>(path: P) -> Result<Vec<Node>> {
         let xml = extract_document_xml(path.as_ref())?;
-        let paragraphs = parse_document_xml(&xml)?;
+        let mut paragraphs = parse_document_xml(&xml)?;
+        // Drop printed tables of contents (a DOCX can carry a TOC page as normal
+        // paragraphs in the body, separate from the heading-based structure).
+        strip_printed_toc(&mut paragraphs);
         Ok(build_tree_from_paragraphs(&paragraphs))
     }
 
